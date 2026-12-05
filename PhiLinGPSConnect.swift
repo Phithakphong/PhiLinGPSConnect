@@ -90,7 +90,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.6.6", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.6.7", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -137,11 +137,11 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLin GPS Connect 1.6.6").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack { Text("PhiLin GPS Connect 1.6.7").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
                         Button { settings.toggle() } label: { Label(tr("ตั้งค่า / Smart Gauge","Settings / Smart Gauge"),systemImage:"gearshape") }.buttonStyle(.bordered)
                         if settings {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.6.6").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.6.7").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         Text(tr("ความเร็วจีพีเอส", "GPS SPEED")).foregroundColor(.cyan)
                         Text(value(speed, "")).font(.system(size: 72, weight: .bold, design: .rounded)).foregroundColor(.green).monospacedDigit()
@@ -217,7 +217,7 @@ struct RoadResponse: Decodable {
     private var spoken = ""
     private let session: URLSession = {
         let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 5
-        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.6.6 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
+        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.6.7 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
         return URLSession(configuration:c)
     }()
     func search(_ q: String, origin: Bool, fix: CLLocation?, thai: Bool) async {
@@ -277,7 +277,36 @@ struct RoadResponse: Decodable {
         status = places.isEmpty ? (succeeded ? (thai ? "ไม่พบสถานที่" : "No results") : (thai ? "ค้นหาไม่ได้ ตรวจสอบอินเทอร์เน็ต" : "Search failed — check internet")) : ""
     }
     func choose(_ p: OSMPlace) { if selectingOrigin { origin=p } else { destination=p }; places=[] }
+    private struct RouteFailure: LocalizedError {
+        let code: Int
+        let message: String
+        var errorDescription: String? { message }
+    }
     private func getRoute(_ a: CLLocationCoordinate2D,_ b: CLLocationCoordinate2D) async throws -> RoadResponse.Road {
+        try Task.checkCancellation()
+        do { return try await requestRoute(a,b) }
+        catch let error as RouteFailure where error.code == 154 {
+            let span = CLLocation(latitude:a.latitude,longitude:a.longitude).distance(from:CLLocation(latitude:b.latitude,longitude:b.longitude))
+            guard span > 1000 else { throw error }
+            status = "แบ่งคำนวณเส้นทางระยะไกล / Routing in sections"
+            let delta = (b.longitude-a.longitude+540).truncatingRemainder(dividingBy:360)-180
+            let mid = CLLocationCoordinate2D(latitude:(a.latitude+b.latitude)/2,longitude:(a.longitude+delta/2+540).truncatingRemainder(dividingBy:360)-180)
+            let first = try await getRoute(a,mid)
+            guard let end = first.geometry.coordinates.last, end.count >= 2 else { throw URLError(.cannotParseResponse) }
+            let join = CLLocationCoordinate2D(latitude:end[1],longitude:end[0])
+            let second = try await getRoute(join,b)
+            guard let begin = second.geometry.coordinates.first, begin.count >= 2, meters(join,begin) <= 2 else {
+                throw RouteFailure(code:0,message:"จุดเชื่อมเส้นทางไม่ต่อเนื่อง / Route sections do not connect")
+            }
+            let legs = first.legs.map { leg in
+                RoadResponse.Road.Leg(steps:leg.steps.filter { $0.maneuver.type != "arrive" })
+            } + second.legs.map { leg in
+                RoadResponse.Road.Leg(steps:leg.steps.filter { $0.maneuver.type != "depart" })
+            }
+            return RoadResponse.Road(geometry:.init(coordinates:first.geometry.coordinates + second.geometry.coordinates),distance:first.distance+second.distance,duration:first.duration+second.duration,legs:legs)
+        }
+    }
+    private func requestRoute(_ a: CLLocationCoordinate2D,_ b: CLLocationCoordinate2D) async throws -> RoadResponse.Road {
         let filter: [String: Any] = ["max_road_class":"trunk", "exclude_toll":true, "exclude_ramp":true, "exclude_restricted":true]
         let options: [String: Any] = ["use_highways":0, "use_tolls":0, "use_trails":0, "exclude_highways":true, "exclude_tolls":true]
         let payload: [String: Any] = ["locations":[["lat":a.latitude,"lon":a.longitude,"search_filter":filter],["lat":b.latitude,"lon":b.longitude,"search_filter":filter]], "costing":"motorcycle", "costing_options":["motorcycle":options], "format":"osrm", "shape_format":"geojson", "units":"kilometers"]
@@ -286,10 +315,17 @@ struct RoadResponse: Decodable {
         request.setValue("application/json", forHTTPHeaderField:"Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject:payload)
         let (d,r) = try await session.data(for:request)
-        guard (r as? HTTPURLResponse)?.statusCode == 200,
-              let root = try JSONSerialization.jsonObject(with:d) as? [String:Any],
-              (root["warnings"] == nil || (root["warnings"] as? [Any])?.isEmpty == true),
-              let road = try JSONDecoder().decode(RoadResponse.self,from:d).routes.first,
+        let root = (try? JSONSerialization.jsonObject(with:d)) as? [String:Any] ?? [:]
+        let http = (r as? HTTPURLResponse)?.statusCode ?? 0
+        guard http == 200 else {
+            let code = root["error_code"] as? Int ?? 0
+            let message = root["error"] as? String ?? root["message"] as? String ?? "HTTP \(http)"
+            throw RouteFailure(code:code,message:message)
+        }
+        if let warnings = root["warnings"] as? [Any], !warnings.isEmpty {
+            throw RouteFailure(code:0,message:"Server cannot verify exclusions: \(warnings)")
+        }
+        guard let road = try JSONDecoder().decode(RoadResponse.self,from:d).routes.first,
               road.geometry.coordinates.count > 1 else { throw URLError(.cannotParseResponse) }
         return road
     }
@@ -297,7 +333,7 @@ struct RoadResponse: Decodable {
         guard !busy, let b=destination?.coordinate, let a=origin?.coordinate ?? fix?.coordinate else { status="Select destination and GPS / เลือกปลายทางและเปิด GPS";return }
         busy=true; defer {busy=false}; token=UUID()
         do { route=try await getRoute(a,b); active=true; hasBearing=false; bearing=0; spoken=""; lastFrame = .distantPast; status="Navigation / นำทาง"; UIApplication.shared.isIdleTimerDisabled=true }
-        catch {status="No verified motorcycle route / หาเส้นทางมอเตอร์ไซค์ไม่ได้"}
+        catch {status="หาเส้นทางไม่ได้ / Route failed: \(error.localizedDescription)"}
     }
     func stop() async {
         let old = token
@@ -347,7 +383,7 @@ struct RoadResponse: Decodable {
         var coords=road.geometry.coordinates.filter{$0.count>=2}
         guard let nearest=coords.indices.min(by:{meters(a,coords[$0])<meters(a,coords[$1])}) else{return}
         if meters(a,coords[nearest])>100,Date().timeIntervalSince(lastReroute)>20 {
-            lastReroute=Date(); do { let new=try await getRoute(a,dest.coordinate); guard active,token==id,!Task.isCancelled else{return}; road=new;route=new;coords=new.geometry.coordinates.filter{$0.count>=2} } catch { guard active,token==id else{return}; await stop(); status=thai ? "หาเส้นทางมอเตอร์ไซค์ใหม่ไม่ได้" : "Motorcycle reroute unavailable"; return }
+            lastReroute=Date(); do { let new=try await getRoute(a,dest.coordinate); guard active,token==id,!Task.isCancelled else{return}; road=new;route=new;coords=new.geometry.coordinates.filter{$0.count>=2} } catch { guard active,token==id else{return}; await stop(); status=(thai ? "หาเส้นทางใหม่ไม่ได้: " : "Reroute failed: ") + error.localizedDescription; return }
         }
         guard let index=coords.indices.min(by:{meters(a,coords[$0])<meters(a,coords[$1])}) else{return}
         if l.course >= 0 && l.course < 360 && l.courseAccuracy >= 0 && l.courseAccuracy <= 45 && l.speed >= 1.0 {

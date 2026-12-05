@@ -256,7 +256,7 @@ struct RoadResponse: Decodable {
         let fmt=UIGraphicsImageRendererFormat();fmt.scale=1;fmt.opaque=true
         let image=UIGraphicsImageRenderer(size:CGSize(width:480,height:320),format:fmt).image { ctx in
             UIColor.darkGray.setFill();ctx.fill(CGRect(x:0,y:0,width:480,height:320));for (im,rect) in images{im.draw(in:rect)}
-            let path=UIBezierPath();for (i,c) in coords.enumerated(){let p=point(c[1],c[0]);let q=CGPoint(x:p.x-left,y:p.y-top);if i==0{path.move(to:q)}else{path.addLine(to:q)}};UIColor.systemBlue.setStroke();path.lineWidth=7;path.lineJoin = .round;path.stroke()
+            let path=UIBezierPath();for (i,c) in coords.enumerated(){let p=point(c[1],c[0]);let q=CGPoint(x:p.x-left,y:p.y-top);if i==0{path.move(to:q)}else{path.addLine(to:q)}};UIColor.systemBlue.setStroke();path.lineWidth=7;path.lineJoinStyle = .round;path.stroke()
             UIColor.systemBlue.setFill();UIBezierPath(ovalIn:CGRect(x:230,y:150,width:20,height:20)).fill();UIColor.white.setStroke();let dot=UIBezierPath(ovalIn:CGRect(x:230,y:150,width:20,height:20));dot.lineWidth=2;dot.stroke()
             func label(_ text:String,_ x:CGFloat,_ y:CGFloat,_ size:CGFloat){(text as NSString).draw(in:CGRect(x:x,y:y,width:480-x-5,height:size*1.5),withAttributes:[.font:UIFont.boldSystemFont(ofSize:size),.foregroundColor:UIColor.white])}
             UIColor(red:0.03,green:0.27,blue:0.21,alpha:1).setFill();ctx.fill(CGRect(x:0,y:0,width:480,height:60));label(instruction,12,4,23);label(upcoming?.name ?? "",12,33,15)

@@ -1,5 +1,7 @@
-PhiLin GPS Connect 1.1
-Replace files in GitHub root; run existing Codemagic workflow; sign IPA with Sideloadly.
-GPS filter: 25 m position accuracy, 3 m/s speed accuracy, two samples <=0.7 m/s to zero; EMA 0.65. Retry on new GPS fixes with up to 5 second interval. Background location already enabled; test locked screen on device.
-ESP32 V1.8.6 API unchanged; speed in m/s. No new firmware required.
-Not compiled or device-tested.
+PhiLin GPS Connect 1.2 / Navigation prototype
+Replace all five files in existing GitHub repository, build using existing Codemagic workflow.
+Flash matching PhiLin V1.9 firmware first. Landscape only (0 or 180 degrees). PSRAM required.
+Start GPS, search destination explicitly, choose result, start navigation. Keep app foreground and screen unlocked. Internet and local Wi-Fi must both work.
+Public OSM tiles, Nominatim and OSRM are low-volume test services, no offline prefetch. OSRM driving profile is car-oriented, NOT motorcycle validated; do not rely on this for road safety. Route guidance is approximate, not production navigation. Location/search is sent to online services. No API key. No guaranteed service availability.
+Map frames use multipart RGB565 307200 bytes; ESP32 returns to dashboard after 5 seconds without frame. GPS endpoint unchanged.
+Not compiled or tested on hardware. Test parked first. Keep original firmware and IPA for rollback.

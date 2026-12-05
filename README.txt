@@ -10,4 +10,8 @@ V1.4: Apple MapKit + Nominatim search, up to 10 results sorted by straight-line 
 
 V1.5: independent foreground GPS, search fix up to 30s old and 200m accuracy, local search bias ~10km, live distance sorting. Search waits for a valid fix; retry when ready. No ESP32 change.
 
-V1.6.4: display up to 30 unique search results, sorted by straight-line distance when GPS is available. Existing V1.6.3 navigation and firmware protocol unchanged. Use with PhiLin V1.9.5.
+V1.6.6: display up to 30 unique search results, sorted by straight-line distance when GPS is available. Existing V1.6.3 navigation and firmware protocol unchanged. Use with PhiLin V1.9.5.
+
+V1.6.6: Smooth night palette to preserve raster text edges; 30 search results unchanged.
+
+V1.6.6: Valhalla motorcycle routing, hard exclusions requested; rejects response warnings and never falls back to car routing. Public server may reject/ignore unsupported options; road data may be incomplete. Obey signs. Duration hours/minutes. Night monotonic luminance transform.

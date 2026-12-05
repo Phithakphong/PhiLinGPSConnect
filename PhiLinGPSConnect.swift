@@ -90,7 +90,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.6.4", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.6.6", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -137,11 +137,11 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLin GPS Connect 1.6.4").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack { Text("PhiLin GPS Connect 1.6.6").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
                         Button { settings.toggle() } label: { Label(tr("ตั้งค่า / Smart Gauge","Settings / Smart Gauge"),systemImage:"gearshape") }.buttonStyle(.bordered)
                         if settings {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.6.4").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.6.6").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         Text(tr("ความเร็วจีพีเอส", "GPS SPEED")).foregroundColor(.cyan)
                         Text(value(speed, "")).font(.system(size: 72, weight: .bold, design: .rounded)).foregroundColor(.green).monospacedDigit()
@@ -217,7 +217,7 @@ struct RoadResponse: Decodable {
     private var spoken = ""
     private let session: URLSession = {
         let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 5
-        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.6.4 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
+        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.6.6 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
         return URLSession(configuration:c)
     }()
     func search(_ q: String, origin: Bool, fix: CLLocation?, thai: Bool) async {
@@ -278,15 +278,26 @@ struct RoadResponse: Decodable {
     }
     func choose(_ p: OSMPlace) { if selectingOrigin { origin=p } else { destination=p }; places=[] }
     private func getRoute(_ a: CLLocationCoordinate2D,_ b: CLLocationCoordinate2D) async throws -> RoadResponse.Road {
-        let u=URL(string:"https://router.project-osrm.org/route/v1/driving/\(a.longitude),\(a.latitude);\(b.longitude),\(b.latitude)?overview=full&geometries=geojson&steps=true")!
-        let (d,r)=try await session.data(from:u); guard (r as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-        guard let road=try JSONDecoder().decode(RoadResponse.self,from:d).routes.first,road.geometry.coordinates.count>1 else { throw URLError(.cannotParseResponse) }; return road
+        let filter: [String: Any] = ["max_road_class":"trunk", "exclude_toll":true, "exclude_ramp":true, "exclude_restricted":true]
+        let options: [String: Any] = ["use_highways":0, "use_tolls":0, "use_trails":0, "exclude_highways":true, "exclude_tolls":true]
+        let payload: [String: Any] = ["locations":[["lat":a.latitude,"lon":a.longitude,"search_filter":filter],["lat":b.latitude,"lon":b.longitude,"search_filter":filter]], "costing":"motorcycle", "costing_options":["motorcycle":options], "format":"osrm", "shape_format":"geojson", "units":"kilometers"]
+        var request = URLRequest(url:URL(string:"https://valhalla1.openstreetmap.de/route")!)
+        request.httpMethod = "POST"; request.timeoutInterval = 45
+        request.setValue("application/json", forHTTPHeaderField:"Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject:payload)
+        let (d,r) = try await session.data(for:request)
+        guard (r as? HTTPURLResponse)?.statusCode == 200,
+              let root = try JSONSerialization.jsonObject(with:d) as? [String:Any],
+              (root["warnings"] == nil || (root["warnings"] as? [Any])?.isEmpty == true),
+              let road = try JSONDecoder().decode(RoadResponse.self,from:d).routes.first,
+              road.geometry.coordinates.count > 1 else { throw URLError(.cannotParseResponse) }
+        return road
     }
     func start(_ fix: CLLocation?) async {
         guard !busy, let b=destination?.coordinate, let a=origin?.coordinate ?? fix?.coordinate else { status="Select destination and GPS / เลือกปลายทางและเปิด GPS";return }
         busy=true; defer {busy=false}; token=UUID()
         do { route=try await getRoute(a,b); active=true; hasBearing=false; bearing=0; spoken=""; lastFrame = .distantPast; status="Navigation / นำทาง"; UIApplication.shared.isIdleTimerDisabled=true }
-        catch {status="Route unavailable / หาเส้นทางไม่ได้"}
+        catch {status="No verified motorcycle route / หาเส้นทางมอเตอร์ไซค์ไม่ได้"}
     }
     func stop() async {
         let old = token
@@ -320,11 +331,9 @@ struct RoadResponse: Decodable {
             for i in stride(from:0,to:p.count,by:4) {
                 let r = Double(p[i]), g = Double(p[i+1]), b = Double(p[i+2])
                 let l = 0.2126*r + 0.7152*g + 0.0722*b
-                let t = max(0.0,min(1.0,(l-225)/30))
-                var rgb = (27+100*t, 49+98*t, 68+102*t)
-                if l < 155 { let q = (155-l)/155; rgb = (65+125*q,85+120*q,105+120*q) }
-                else if g > r+12 && g > b+8 { rgb = (25,58,61) }
-                else if b > r+12 && b > g+3 { rgb = (17,43,76) }
+                // Monotonic negative luminance, with blue tint. No reversal at white roads.
+                let t = pow(max(0.0,min(1.0,1-l/255)),0.72)
+                let rgb = (25.0+190*t, 40.0+190*t, 58.0+185*t)
                 p[i] = UInt8(rgb.0); p[i+1] = UInt8(rgb.1); p[i+2] = UInt8(rgb.2); p[i+3] = 255
             }
             return ctx.makeImage().map { UIImage(cgImage:$0) }
@@ -338,7 +347,7 @@ struct RoadResponse: Decodable {
         var coords=road.geometry.coordinates.filter{$0.count>=2}
         guard let nearest=coords.indices.min(by:{meters(a,coords[$0])<meters(a,coords[$1])}) else{return}
         if meters(a,coords[nearest])>100,Date().timeIntervalSince(lastReroute)>20 {
-            lastReroute=Date();if let new=try? await getRoute(a,dest.coordinate){guard active,token==id,!Task.isCancelled else{return};road=new;route=new;coords=new.geometry.coordinates.filter{$0.count>=2}}
+            lastReroute=Date(); do { let new=try await getRoute(a,dest.coordinate); guard active,token==id,!Task.isCancelled else{return}; road=new;route=new;coords=new.geometry.coordinates.filter{$0.count>=2} } catch { guard active,token==id else{return}; await stop(); status=thai ? "หาเส้นทางมอเตอร์ไซค์ใหม่ไม่ได้" : "Motorcycle reroute unavailable"; return }
         }
         guard let index=coords.indices.min(by:{meters(a,coords[$0])<meters(a,coords[$1])}) else{return}
         if l.course >= 0 && l.course < 360 && l.courseAccuracy >= 0 && l.courseAccuracy <= 45 && l.speed >= 1.0 {
@@ -406,7 +415,8 @@ struct RoadResponse: Decodable {
             let seconds=road.duration * min(1,max(0,remaining/max(1,road.distance)))
             let minutes=Int(seconds/60);let eta=Date().addingTimeInterval(seconds).formatted(date:.omitted,time:.shortened)
             panel(CGRect(x:8,y:h-42,width:w-16,height:36),UIColor.black.withAlphaComponent(0.94))
-            label("\(minutes) " + (thai ? "นาที" : "min"),18,h-39,18,w*0.33,.systemGreen)
+            let durationText = minutes >= 60 ? (thai ? "\(minutes/60) ชม. \(minutes%60) น." : "\(minutes/60)h \(minutes%60)m") : (thai ? "\(minutes) นาที" : "\(minutes) min")
+            label(durationText,14,h-39,w < 400 ? 14 : 18,w*0.36,.systemGreen)
             label(String(format:"%.1f km",remaining/1000),w*0.39,h-39,17,w*0.28);label(eta,w*0.72,h-39,17,w*0.25)
             panel(CGRect(x:w-220,y:h-60,width:212,height:16),UIColor.black.withAlphaComponent(0.75));label("© OpenStreetMap contributors",w-216,h-59,10,208)
             if images.isEmpty{label(thai ? "โหลดแผนที่ไม่ได้" : "Map unavailable",10,80,18,w-20)}
@@ -444,7 +454,7 @@ struct NavPanel: View {
     }
     var body: some View {
         VStack(spacing:10){
-            Text(thai ? "ระบบนำทาง OSM Pro" : "OSM Navigation Pro").font(.headline)
+            Text(thai ? "นำทางรถจักรยานยนต์" : "Motorcycle Navigation").font(.headline)
             if let fix = gps.freshSearchLocation {
                 Text((thai ? "GPS พร้อม • ±" : "GPS ready • ±") + String(format: "%.0f m", fix.horizontalAccuracy)).font(.caption).foregroundColor(.green)
             } else {
@@ -480,7 +490,7 @@ struct NavPanel: View {
             }else{Button(thai ? "หยุดนำทาง":"Stop navigation"){Task{await nav.stop()}}.buttonStyle(.borderedProminent).tint(.red)}
             if let image=nav.preview{Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)}
             Text(nav.status).font(.caption)
-            Text("© OpenStreetMap contributors • OSRM • Nominatim • Apple Maps search").font(.caption2)
+            Text("© OpenStreetMap contributors • Valhalla • Nominatim • Apple Maps search").font(.caption2)
         }.onReceive(gps.$searchLocation) { fix in nav.refreshSearchReference(fix) }.task(id:nav.active){while nav.active && !Task.isCancelled {await nav.tick(gps.location,speed:gps.speedKmh,thai:thai);try? await Task.sleep(nanoseconds:1_000_000_000)}}
     }
 }

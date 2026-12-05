@@ -1,0 +1,17 @@
+name: PhiLinGPSConnect
+options:
+  deploymentTarget:
+    iOS: '16.0'
+targets:
+  PhiLinGPSConnect:
+    type: application
+    platform: iOS
+    sources:
+      - PhiLinGPSConnect.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.philin.gpsconnect
+        INFOPLIST_FILE: Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: '5.0'
+        TARGETED_DEVICE_FAMILY: '1'

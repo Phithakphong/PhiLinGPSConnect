@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>PhiLin GPS V1.4</string>
+	<string>PhiLin GPS V1.5</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.4</string>
+	<string>1.5</string>
 	<key>CFBundleVersion</key>
-	<string>5</string>
+	<string>6</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
@@ -36,7 +36,7 @@
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to your PhiLin dashboard over local Wi-Fi.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Send your location and speed to your PhiLin dashboard while tracking.</string>
+	<string>Use your location to find nearby places, navigate and send GPS to PhiLin when enabled.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>

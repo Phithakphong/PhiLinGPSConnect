@@ -35,6 +35,12 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         manager.distanceFilter = kCLDistanceFilterNone
         manager.pausesLocationUpdatesAutomatically = false
     }
+    @Published var searchLocation: CLLocation?
+    @Published var locationState = "waiting"
+    func prepareLocation() { authorize() }
+    var freshSearchLocation: CLLocation? {
+        searchLocation.flatMap { abs($0.timestamp.timeIntervalSinceNow) < 30 ? $0 : nil }
+    }
     func start() {
         guard !running else { return }
         running = true; status = "waiting"; count = 0; detail = ""; lastSent = .distantPast
@@ -42,27 +48,31 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         authorize()
     }
     private func authorize() {
-        guard running else { return }
         switch manager.authorizationStatus {
         case .notDetermined: manager.requestWhenInUseAuthorization()
         case .authorizedAlways, .authorizedWhenInUse:
-            manager.allowsBackgroundLocationUpdates = true
-            manager.showsBackgroundLocationIndicator = true
+            manager.allowsBackgroundLocationUpdates = running
+            manager.showsBackgroundLocationIndicator = running
             manager.startUpdatingLocation()
-        default: stop(); status = "denied"
+        default:
+            stop(); manager.stopUpdatingLocation(); searchLocation = nil; locationState = "denied"; status = "denied"
         }
     }
     func stop() {
         running = false; generation = UUID(); task?.cancel(); task = nil
-        manager.stopUpdatingLocation(); manager.allowsBackgroundLocationUpdates = false
-        status = "stopped"; location = nil; detail = ""; speedKmh = nil; filtered = nil
+        manager.allowsBackgroundLocationUpdates = false; manager.showsBackgroundLocationIndicator = false
+        status = "stopped"; detail = ""; speedKmh = nil; filtered = nil
     }
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) { authorize() }
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        locationState = "error"
         if running { status = "error"; detail = error.localizedDescription }
     }
     func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard running, let l = locations.last, abs(l.timestamp.timeIntervalSinceNow) < 3,
+        if let fix = locations.last, abs(fix.timestamp.timeIntervalSinceNow) < 30, fix.horizontalAccuracy >= 0, fix.horizontalAccuracy <= 200, CLLocationCoordinate2DIsValid(fix.coordinate) {
+            searchLocation = fix; locationState = "ready"
+        }
+        guard let l = locations.last, abs(l.timestamp.timeIntervalSinceNow) < 3,
               l.horizontalAccuracy >= 0, l.horizontalAccuracy <= 50,
               CLLocationCoordinate2DIsValid(l.coordinate) else { return }
         guard l.timestamp > lastFix else { return }
@@ -77,6 +87,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
             else { filtered = raw }
             speedKmh = filtered.map { $0 * 3.6 }
         } else { filtered = nil; speedKmh = nil; stoppedSamples = 0 }
+        guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
         var fields = ["lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
@@ -125,7 +136,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLin GPS Connect 1.4").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack { Text("PhiLin GPS Connect 1.5").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         Text(tr("ความเร็วจีพีเอส", "GPS SPEED")).foregroundColor(.cyan)
@@ -139,7 +150,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                         if !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
                     }.padding()
-                }.background(Color(red: 0.03, green: 0.07, blue: 0.12)).preferredColorScheme(.dark)
+                }.background(Color(red: 0.03, green: 0.07, blue: 0.12)).preferredColorScheme(.dark).onAppear { gps.prepareLocation() }
             }
         }
     }
@@ -175,6 +186,11 @@ struct RoadResponse: Decodable {
     @Published var preview: UIImage?
     @Published var places: [OSMPlace] = []
     @Published var searchReference: CLLocation?
+    func refreshSearchReference(_ fix: CLLocation?) {
+        guard !busy, let fix = fix else { return }
+        searchReference = fix
+        places.sort { (distanceTo($0) ?? .infinity) < (distanceTo($1) ?? .infinity) }
+    }
     func distanceTo(_ p: OSMPlace) -> Double? {
         searchReference?.distance(from: CLLocation(latitude:p.coordinate.latitude, longitude:p.coordinate.longitude))
     }
@@ -191,7 +207,7 @@ struct RoadResponse: Decodable {
     private var spoken = ""
     private let session: URLSession = {
         let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 5
-        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.4 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
+        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.5 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
         return URLSession(configuration:c)
     }()
     func search(_ q: String, origin: Bool, fix: CLLocation?, thai: Bool) async {
@@ -213,7 +229,7 @@ struct RoadResponse: Decodable {
         request.naturalLanguageQuery = query
         request.resultTypes = [.address, .pointOfInterest]
         if let ref = searchReference {
-            request.region = MKCoordinateRegion(center:ref.coordinate, latitudinalMeters:50000, longitudinalMeters:50000)
+            request.region = MKCoordinateRegion(center:ref.coordinate, latitudinalMeters:20000, longitudinalMeters:20000)
         }
         do {
             let result = try await MKLocalSearch(request:request).start()
@@ -232,8 +248,8 @@ struct RoadResponse: Decodable {
             u.queryItems = [.init(name:"q",value:query),.init(name:"format",value:"jsonv2"),.init(name:"limit",value:"30"),.init(name:"accept-language",value:thai ? "th,en" : "en,th")]
             if let ref = searchReference {
                 let c = ref.coordinate
-                let dx = 0.5 / max(0.2,cos(c.latitude * .pi / 180))
-                u.queryItems?.append(.init(name:"viewbox",value:"\(max(-180,c.longitude-dx)),\(min(90,c.latitude+0.5)),\(min(180,c.longitude+dx)),\(max(-90,c.latitude-0.5))"))
+                let dx = 0.09 / max(0.2,cos(c.latitude * .pi / 180))
+                u.queryItems?.append(.init(name:"viewbox",value:"\(max(-180,c.longitude-dx)),\(min(90,c.latitude+0.09)),\(min(180,c.longitude+dx)),\(max(-90,c.latitude-0.09))"))
             }
             let (d,r) = try await session.data(from:u.url!)
             guard (r as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
@@ -367,13 +383,27 @@ struct NavPanel: View {
     @ObservedObject var gps: GPSLink
     let thai: Bool
     @State private var query=""
+    private func find(_ origin: Bool) async {
+        gps.prepareLocation()
+        guard gps.freshSearchLocation != nil else {
+            nav.status = thai ? "กำลังรอ GPS กรุณาค้นหาอีกครั้งเมื่อ GPS พร้อม" : "Waiting for GPS. Search again when ready."
+            return
+        }
+        await nav.search(query, origin: origin, fix: gps.freshSearchLocation, thai: thai)
+        nav.refreshSearchReference(gps.freshSearchLocation)
+    }
     var body: some View {
         VStack(spacing:10){
             Text(thai ? "ระบบนำทาง OSM Pro" : "OSM Navigation Pro").font(.headline)
+            if let fix = gps.freshSearchLocation {
+                Text((thai ? "GPS พร้อม • ±" : "GPS ready • ±") + String(format: "%.0f m", fix.horizontalAccuracy)).font(.caption).foregroundColor(.green)
+            } else {
+                Text(gps.locationState == "denied" ? (thai ? "ไม่ได้รับสิทธิ์ GPS" : "Location denied") : (thai ? "กำลังรอตำแหน่ง GPS" : "Waiting for GPS")).font(.caption).foregroundColor(.orange)
+            }
             Toggle(thai ? "แผนที่กลางคืน" : "Night map",isOn:$nav.night)
             if !nav.active {
                 TextField(thai ? "ชื่อร้าน สถานที่ หรือพิกัด lat,lon" : "Place, shop or lat,lon",text:$query).textFieldStyle(.roundedBorder)
-                HStack{Button(thai ? "ค้นหาต้นทาง":"Find origin"){Task{await nav.search(query,origin:true,fix:gps.location,thai:thai)}};Button(thai ? "ค้นหาปลายทาง":"Find destination"){Task{await nav.search(query,origin:false,fix:gps.location,thai:thai)}}}.disabled(nav.busy)
+                HStack{Button(thai ? "ค้นหาต้นทาง":"Find origin"){Task{await find(true)}};Button(thai ? "ค้นหาปลายทาง":"Find destination"){Task{await find(false)}}}.disabled(nav.busy)
                 if nav.busy { ProgressView() }
                 if !nav.places.isEmpty {
                     VStack(alignment:.leading,spacing:8) {
@@ -402,6 +432,6 @@ struct NavPanel: View {
             if let image=nav.preview{Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)}
             Text(nav.status).font(.caption)
             Text("© OpenStreetMap contributors • OSRM • Nominatim • Apple Maps search").font(.caption2)
-        }.task(id:nav.active){while nav.active && !Task.isCancelled {await nav.tick(gps.location,speed:gps.speedKmh,thai:thai);try? await Task.sleep(nanoseconds:1_000_000_000)}}
+        }.onReceive(gps.$searchLocation) { fix in nav.refreshSearchReference(fix) }.task(id:nav.active){while nav.active && !Task.isCancelled {await nav.tick(gps.location,speed:gps.speedKmh,thai:thai);try? await Task.sleep(nanoseconds:1_000_000_000)}}
     }
 }

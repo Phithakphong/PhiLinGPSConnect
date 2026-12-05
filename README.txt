@@ -7,3 +7,5 @@ Map frames use multipart RGB565 307200 bytes; ESP32 returns to dashboard after 5
 Not compiled or tested on hardware. Test parked first. Keep original firmware and IPA for rollback.
 
 V1.4: Apple MapKit + Nominatim search, up to 10 results sorted by straight-line distance from a recent GPS fix. Enter lat,lon for direct coordinates. No GPS: provider order, no distance. Existing navigation transport unchanged.
+
+V1.5: independent foreground GPS, search fix up to 30s old and 200m accuracy, local search bias ~10km, live distance sorting. Search waits for a valid fix; retry when ready. No ESP32 change.

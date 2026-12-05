@@ -3,6 +3,7 @@ import CoreLocation
 import Foundation
 import UIKit
 import AVFoundation
+import MapKit
 
 final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
@@ -124,7 +125,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLin GPS Connect 1.3").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack { Text("PhiLin GPS Connect 1.4").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         Text(tr("ความเร็วจีพีเอส", "GPS SPEED")).foregroundColor(.cyan)
@@ -173,6 +174,10 @@ struct RoadResponse: Decodable {
     @Published var status = ""
     @Published var preview: UIImage?
     @Published var places: [OSMPlace] = []
+    @Published var searchReference: CLLocation?
+    func distanceTo(_ p: OSMPlace) -> Double? {
+        searchReference?.distance(from: CLLocation(latitude:p.coordinate.latitude, longitude:p.coordinate.longitude))
+    }
     @Published var origin: OSMPlace?
     @Published var destination: OSMPlace?
     @Published var selectingOrigin = false
@@ -186,18 +191,64 @@ struct RoadResponse: Decodable {
     private var spoken = ""
     private let session: URLSession = {
         let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 5
-        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.3 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
+        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.4 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
         return URLSession(configuration:c)
     }()
-    func search(_ q: String, origin: Bool) async {
-        guard !busy, !active, !q.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty, Date().timeIntervalSince(lastSearch)>1 else { return }
-        busy=true; defer { busy=false }; lastSearch=Date(); selectingOrigin=origin
+    func search(_ q: String, origin: Bool, fix: CLLocation?, thai: Bool) async {
+        let query = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !busy, !active, !query.isEmpty else { return }
+        guard Date().timeIntervalSince(lastSearch) >= 1 else { return }
+        busy = true; defer { busy = false }; lastSearch = Date()
+        selectingOrigin = origin; places = []
+        searchReference = fix.flatMap { $0.horizontalAccuracy >= 0 && abs($0.timestamp.timeIntervalSinceNow) < 30 ? $0 : nil }
+        status = thai ? "กำลังค้นหา..." : "Searching..."
+        let parts = query.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        if parts.count == 2, let lat = Double(parts[0]), let lon = Double(parts[1]), CLLocationCoordinate2DIsValid(.init(latitude:lat,longitude:lon)) {
+            places = [OSMPlace(place_id:-1,display_name:query,lat:String(lat),lon:String(lon))]
+            status = ""; return
+        }
+        var candidates: [OSMPlace] = []
+        var succeeded = false
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        request.resultTypes = [.address, .pointOfInterest]
+        if let ref = searchReference {
+            request.region = MKCoordinateRegion(center:ref.coordinate, latitudinalMeters:50000, longitudinalMeters:50000)
+        }
         do {
-            var u=URLComponents(string:"https://nominatim.openstreetmap.org/search")!
-            u.queryItems=[.init(name:"q",value:q),.init(name:"format",value:"jsonv2"),.init(name:"limit",value:"5")]
-            let (d,r)=try await session.data(from:u.url!); guard (r as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-            places=try JSONDecoder().decode([OSMPlace].self,from:d); status=places.isEmpty ? "No results / ไม่พบสถานที่" : ""
-        } catch { status="Search failed / ค้นหาไม่ได้" }
+            let result = try await MKLocalSearch(request:request).start()
+            succeeded = true
+            for (i,item) in result.mapItems.enumerated() {
+                let c = item.placemark.coordinate
+                guard CLLocationCoordinate2DIsValid(c) else { continue }
+                let name = item.name ?? query
+                let address = item.placemark.title ?? ""
+                let label = address.isEmpty || address == name ? name : name + " • " + address
+                candidates.append(OSMPlace(place_id: -1000-i, display_name:label,lat:String(c.latitude),lon:String(c.longitude)))
+            }
+        } catch { }
+        do {
+            var u = URLComponents(string:"https://nominatim.openstreetmap.org/search")!
+            u.queryItems = [.init(name:"q",value:query),.init(name:"format",value:"jsonv2"),.init(name:"limit",value:"30"),.init(name:"accept-language",value:thai ? "th,en" : "en,th")]
+            if let ref = searchReference {
+                let c = ref.coordinate
+                let dx = 0.5 / max(0.2,cos(c.latitude * .pi / 180))
+                u.queryItems?.append(.init(name:"viewbox",value:"\(max(-180,c.longitude-dx)),\(min(90,c.latitude+0.5)),\(min(180,c.longitude+dx)),\(max(-90,c.latitude-0.5))"))
+            }
+            let (d,r) = try await session.data(from:u.url!)
+            guard (r as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+            candidates += try JSONDecoder().decode([OSMPlace].self,from:d)
+            succeeded = true
+        } catch { }
+        var unique: [OSMPlace] = []
+        for p in candidates {
+            guard let lat = Double(p.lat), let lon = Double(p.lon), CLLocationCoordinate2DIsValid(.init(latitude:lat,longitude:lon)) else { continue }
+            let loc = CLLocation(latitude:lat,longitude:lon)
+            if !unique.contains(where: { $0.id == p.id || loc.distance(from:CLLocation(latitude:$0.coordinate.latitude,longitude:$0.coordinate.longitude)) < 35 }) { unique.append(p) }
+        }
+        if searchReference != nil { unique.sort { (distanceTo($0) ?? .infinity) < (distanceTo($1) ?? .infinity) } }
+        places = Array(unique.prefix(10))
+        status = places.isEmpty ? (succeeded ? (thai ? "ไม่พบสถานที่" : "No results") : (thai ? "ค้นหาไม่ได้ ตรวจสอบอินเทอร์เน็ต" : "Search failed — check internet")) : ""
     }
     func choose(_ p: OSMPlace) { if selectingOrigin { origin=p } else { destination=p }; places=[] }
     private func getRoute(_ a: CLLocationCoordinate2D,_ b: CLLocationCoordinate2D) async throws -> RoadResponse.Road {
@@ -321,9 +372,28 @@ struct NavPanel: View {
             Text(thai ? "ระบบนำทาง OSM Pro" : "OSM Navigation Pro").font(.headline)
             Toggle(thai ? "แผนที่กลางคืน" : "Night map",isOn:$nav.night)
             if !nav.active {
-                TextField(thai ? "ค้นหาสถานที่" : "Search place",text:$query).textFieldStyle(.roundedBorder)
-                HStack{Button(thai ? "ค้นหาต้นทาง":"Find origin"){Task{await nav.search(query,origin:true)}};Button(thai ? "ค้นหาปลายทาง":"Find destination"){Task{await nav.search(query,origin:false)}}}.disabled(nav.busy)
-                ForEach(nav.places){p in Button(p.display_name){nav.choose(p)}.font(.caption)}
+                TextField(thai ? "ชื่อร้าน สถานที่ หรือพิกัด lat,lon" : "Place, shop or lat,lon",text:$query).textFieldStyle(.roundedBorder)
+                HStack{Button(thai ? "ค้นหาต้นทาง":"Find origin"){Task{await nav.search(query,origin:true,fix:gps.location,thai:thai)}};Button(thai ? "ค้นหาปลายทาง":"Find destination"){Task{await nav.search(query,origin:false,fix:gps.location,thai:thai)}}}.disabled(nav.busy)
+                if nav.busy { ProgressView() }
+                if !nav.places.isEmpty {
+                    VStack(alignment:.leading,spacing:8) {
+                        Text(thai ? "ผลการค้นหา \(nav.places.count)/10" : "Results \(nav.places.count)/10").font(.headline)
+                        Text(nav.searchReference == nil ? (thai ? "ยังไม่มี GPS — ไม่สามารถเรียงตามระยะทาง" : "No GPS — distance sorting unavailable") : (thai ? "ใกล้ → ไกล • ระยะเส้นตรงจาก GPS" : "Nearest → farthest • straight-line distance")).font(.caption).foregroundColor(.secondary)
+                        ForEach(Array(nav.places.enumerated()),id: \.element.id) { index,p in
+                            Button { nav.choose(p) } label: {
+                                HStack(alignment:.center,spacing:10) {
+                                    Text("\(index+1)").monospacedDigit().foregroundColor(.secondary)
+                                    Image(systemName:"mappin.circle.fill").foregroundColor(.cyan)
+                                    Text(p.display_name).font(.subheadline).foregroundColor(.primary).multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
+                                    if let d = nav.distanceTo(p) {
+                                        Text(d < 1000 ? String(format:"%.0f %@",d,thai ? "ม." : "m") : String(format:"%.1f %@",d/1000,thai ? "กม." : "km")).font(.caption.bold()).monospacedDigit().foregroundColor(.cyan)
+                                    } else { Text("—").foregroundColor(.secondary) }
+                                    Image(systemName:"chevron.right").font(.caption).foregroundColor(.secondary)
+                                }.padding(10).background(Color.white.opacity(0.07)).cornerRadius(9)
+                            }.buttonStyle(.plain).disabled(nav.busy)
+                        }
+                    }
+                }
                 Button(thai ? "ใช้ตำแหน่งปัจจุบันเป็นต้นทาง":"Use current location as origin"){nav.origin=nil}
                 Text(nav.origin?.display_name ?? (thai ? "ต้นทาง: GPS":"Origin: GPS")).font(.caption)
                 Text(nav.destination?.display_name ?? (thai ? "ยังไม่เลือกปลายทาง":"No destination")).font(.caption)
@@ -331,7 +401,7 @@ struct NavPanel: View {
             }else{Button(thai ? "หยุดนำทาง":"Stop navigation"){Task{await nav.stop()}}.buttonStyle(.borderedProminent).tint(.red)}
             if let image=nav.preview{Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)}
             Text(nav.status).font(.caption)
-            Text("© OpenStreetMap contributors • OSRM • Nominatim").font(.caption2)
+            Text("© OpenStreetMap contributors • OSRM • Nominatim • Apple Maps search").font(.caption2)
         }.task(id:nav.active){while nav.active && !Task.isCancelled {await nav.tick(gps.location,speed:gps.speedKmh,thai:thai);try? await Task.sleep(nanoseconds:1_000_000_000)}}
     }
 }

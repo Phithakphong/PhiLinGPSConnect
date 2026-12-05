@@ -5,3 +5,5 @@ Start GPS, search destination explicitly, choose result, start navigation. Keep 
 Public OSM tiles, Nominatim and OSRM are low-volume test services, no offline prefetch. OSRM driving profile is car-oriented, NOT motorcycle validated; do not rely on this for road safety. Route guidance is approximate, not production navigation. Location/search is sent to online services. No API key. No guaranteed service availability.
 Map frames use multipart RGB565 307200 bytes; ESP32 returns to dashboard after 5 seconds without frame. GPS endpoint unchanged.
 Not compiled or tested on hardware. Test parked first. Keep original firmware and IPA for rollback.
+
+V1.4: Apple MapKit + Nominatim search, up to 10 results sorted by straight-line distance from a recent GPS fix. Enter lat,lon for direct coordinates. No GPS: provider order, no distance. Existing navigation transport unchanged.

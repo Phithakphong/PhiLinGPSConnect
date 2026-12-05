@@ -90,7 +90,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.6.2", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -137,10 +137,11 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLin GPS Connect 1.6.1").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack { Text("PhiLin GPS Connect 1.6.2").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
                         Button { settings.toggle() } label: { Label(tr("ตั้งค่า / Smart Gauge","Settings / Smart Gauge"),systemImage:"gearshape") }.buttonStyle(.bordered)
                         if settings {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.6.2").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         Text(tr("ความเร็วจีพีเอส", "GPS SPEED")).foregroundColor(.cyan)
                         Text(value(speed, "")).font(.system(size: 72, weight: .bold, design: .rounded)).foregroundColor(.green).monospacedDigit()
@@ -215,7 +216,7 @@ struct RoadResponse: Decodable {
     private var spoken = ""
     private let session: URLSession = {
         let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 5
-        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.5 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
+        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.6.2 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
         return URLSession(configuration:c)
     }()
     func search(_ q: String, origin: Bool, fix: CLLocation?, thai: Bool) async {
@@ -359,8 +360,8 @@ struct RoadResponse: Decodable {
             let g=ctx.cgContext
             UIColor(red:0.08,green:0.15,blue:0.22,alpha:1).setFill();ctx.fill(CGRect(x:0,y:0,width:w,height:h))
             g.saveGState();g.translateBy(x:cx,y:cy);g.rotate(by:angle);g.translateBy(x:-cx,y:-cy)
-            for (im,rect) in images{im.draw(in:rect)}
-            if night { g.restoreGState(); UIColor(red:0.02,green:0.08,blue:0.15,alpha:0.52).setFill(); ctx.fill(CGRect(x:0,y:0,width:w,height:h)); g.saveGState(); g.translateBy(x:cx,y:cy); g.rotate(by:angle); g.translateBy(x:-cx,y:-cy) }
+            for (im,rect) in images { im.draw(in:rect, blendMode:.normal, alpha:night ? 0.68 : 1.0) }
+
             let path=UIBezierPath();for (i,c) in coords.enumerated(){let p=point(c[1],c[0]);let q=CGPoint(x:p.x-left,y:p.y-top);if i==0{path.move(to:q)}else{path.addLine(to:q)}}
             path.lineJoinStyle = .round;path.lineCapStyle = .round
             UIColor(red:0.02,green:0.12,blue:0.28,alpha:1).setStroke();path.lineWidth=13;path.stroke()

@@ -90,7 +90,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.6.2", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.6.4", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -137,11 +137,11 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLin GPS Connect 1.6.2").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack { Text("PhiLin GPS Connect 1.6.4").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
                         Button { settings.toggle() } label: { Label(tr("ตั้งค่า / Smart Gauge","Settings / Smart Gauge"),systemImage:"gearshape") }.buttonStyle(.bordered)
                         if settings {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.6.2").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.6.4").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         Text(tr("ความเร็วจีพีเอส", "GPS SPEED")).foregroundColor(.cyan)
                         Text(value(speed, "")).font(.system(size: 72, weight: .bold, design: .rounded)).foregroundColor(.green).monospacedDigit()
@@ -188,6 +188,7 @@ struct RoadResponse: Decodable {
     @Published var night = true
     @Published var portrait = false
     private var bearing: Double = 0
+    private var hasBearing = false
     private var darkTiles: [String:UIImage] = [:]
     @Published var busy = false
     @Published var status = ""
@@ -216,7 +217,7 @@ struct RoadResponse: Decodable {
     private var spoken = ""
     private let session: URLSession = {
         let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 5
-        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.6.2 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
+        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.6.4 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
         return URLSession(configuration:c)
     }()
     func search(_ q: String, origin: Bool, fix: CLLocation?, thai: Bool) async {
@@ -272,7 +273,7 @@ struct RoadResponse: Decodable {
             if !unique.contains(where: { $0.id == p.id || loc.distance(from:CLLocation(latitude:$0.coordinate.latitude,longitude:$0.coordinate.longitude)) < 35 }) { unique.append(p) }
         }
         if searchReference != nil { unique.sort { (distanceTo($0) ?? .infinity) < (distanceTo($1) ?? .infinity) } }
-        places = Array(unique.prefix(10))
+        places = Array(unique.prefix(30))
         status = places.isEmpty ? (succeeded ? (thai ? "ไม่พบสถานที่" : "No results") : (thai ? "ค้นหาไม่ได้ ตรวจสอบอินเทอร์เน็ต" : "Search failed — check internet")) : ""
     }
     func choose(_ p: OSMPlace) { if selectingOrigin { origin=p } else { destination=p }; places=[] }
@@ -284,7 +285,7 @@ struct RoadResponse: Decodable {
     func start(_ fix: CLLocation?) async {
         guard !busy, let b=destination?.coordinate, let a=origin?.coordinate ?? fix?.coordinate else { status="Select destination and GPS / เลือกปลายทางและเปิด GPS";return }
         busy=true; defer {busy=false}; token=UUID()
-        do { route=try await getRoute(a,b); active=true; spoken=""; lastFrame = .distantPast; status="Navigation / นำทาง"; UIApplication.shared.isIdleTimerDisabled=true }
+        do { route=try await getRoute(a,b); active=true; hasBearing=false; bearing=0; spoken=""; lastFrame = .distantPast; status="Navigation / นำทาง"; UIApplication.shared.isIdleTimerDisabled=true }
         catch {status="Route unavailable / หาเส้นทางไม่ได้"}
     }
     func stop() async {
@@ -305,13 +306,30 @@ struct RoadResponse: Decodable {
         guard b.count>=2 else{return .infinity};return CLLocation(latitude:a.latitude,longitude:a.longitude).distance(from:CLLocation(latitude:b[1],longitude:b[0]))
     }
     private func darkMap(_ image: UIImage) -> UIImage {
-        let f=UIGraphicsImageRendererFormat(); f.scale=1; f.opaque=true
-        return UIGraphicsImageRenderer(size:image.size,format:f).image { c in
-            image.draw(at:.zero)
-            // Preserve street detail; darken the original raster instead of inverting it.
-            UIColor(red:0.02,green:0.08,blue:0.15,alpha:0.52).setFill()
-            c.fill(CGRect(origin:.zero,size:image.size))
+        // Recolor raster luminance: white roads become light blue-gray,
+        // pale land becomes navy and dark lettering becomes light gray.
+        guard let cg = image.cgImage else { return image }
+        let w = cg.width, h = cg.height
+        var bytes = [UInt8](repeating: 0, count: w*h*4)
+        let result: UIImage? = bytes.withUnsafeMutableBytes { raw in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h,
+                bitsPerComponent: 8, bytesPerRow: w*4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue) else { return nil }
+            ctx.draw(cg, in: CGRect(x:0,y:0,width:w,height:h))
+            let p = raw.bindMemory(to: UInt8.self)
+            for i in stride(from:0,to:p.count,by:4) {
+                let r = Double(p[i]), g = Double(p[i+1]), b = Double(p[i+2])
+                let l = 0.2126*r + 0.7152*g + 0.0722*b
+                let t = max(0.0,min(1.0,(l-225)/30))
+                var rgb = (27+100*t, 49+98*t, 68+102*t)
+                if l < 155 { let q = (155-l)/155; rgb = (65+125*q,85+120*q,105+120*q) }
+                else if g > r+12 && g > b+8 { rgb = (25,58,61) }
+                else if b > r+12 && b > g+3 { rgb = (17,43,76) }
+                p[i] = UInt8(rgb.0); p[i+1] = UInt8(rgb.1); p[i+2] = UInt8(rgb.2); p[i+3] = 255
+            }
+            return ctx.makeImage().map { UIImage(cgImage:$0) }
         }
+        return result ?? image
     }
     func tick(_ fix: CLLocation?, speed: Double?, thai: Bool) async {
         guard active,!busy,let l=fix,abs(l.timestamp.timeIntervalSinceNow)<5,let dest=destination, var road=route,Date().timeIntervalSince(lastFrame)>=1.5 else{return}
@@ -323,8 +341,14 @@ struct RoadResponse: Decodable {
             lastReroute=Date();if let new=try? await getRoute(a,dest.coordinate){guard active,token==id,!Task.isCancelled else{return};road=new;route=new;coords=new.geometry.coordinates.filter{$0.count>=2}}
         }
         guard let index=coords.indices.min(by:{meters(a,coords[$0])<meters(a,coords[$1])}) else{return}
-        if l.course >= 0 && l.course < 360 && (speed ?? 0) > 5 { bearing = l.course }
+        if l.course >= 0 && l.course < 360 && l.courseAccuracy >= 0 && l.courseAccuracy <= 45 && l.speed >= 1.0 {
+            if hasBearing {
+                let delta = (l.course - bearing + 540).truncatingRemainder(dividingBy:360) - 180
+                bearing = (bearing + delta * 0.65 + 360).truncatingRemainder(dividingBy:360)
+            } else { bearing = l.course; hasBearing = true }
+        }
         let angle = CGFloat(-bearing * .pi / 180)
+        let nightFrame = night
         let portraitFrame = portrait
         let w: CGFloat = portraitFrame ? 320 : 480, h: CGFloat = portraitFrame ? 480 : 320
         let cx=w/2, cy=h*0.66
@@ -337,7 +361,8 @@ struct RoadResponse: Decodable {
                 guard x>=0,x<65536,y>=0,y<65536 else{continue};let key="16/\(x)/\(y)"
                 if tiles[key]==nil,let url=URL(string:"https://tile.openstreetmap.org/\(key).png"),let (data,response)=try? await session.data(from:url),(response as? HTTPURLResponse)?.statusCode==200,let img=UIImage(data:data){if tiles.count>=64{tiles.removeAll();darkTiles.removeAll()};tiles[key]=img}
                 if let img=tiles[key]{
-                    images.append((img,CGRect(x:CGFloat(x*256)-left,y:CGFloat(y*256)-top,width:256,height:256)))}
+                    if nightFrame && darkTiles[key] == nil { darkTiles[key] = darkMap(img) }
+                    images.append((nightFrame ? (darkTiles[key] ?? img) : img,CGRect(x:CGFloat(x*256)-left,y:CGFloat(y*256)-top,width:256,height:256)))}
             }
         }
         guard active,token==id,!Task.isCancelled else{return}
@@ -360,7 +385,7 @@ struct RoadResponse: Decodable {
             let g=ctx.cgContext
             UIColor(red:0.08,green:0.15,blue:0.22,alpha:1).setFill();ctx.fill(CGRect(x:0,y:0,width:w,height:h))
             g.saveGState();g.translateBy(x:cx,y:cy);g.rotate(by:angle);g.translateBy(x:-cx,y:-cy)
-            for (im,rect) in images { im.draw(in:rect, blendMode:.normal, alpha:night ? 0.68 : 1.0) }
+            for (im,rect) in images { im.draw(in:rect) }
 
             let path=UIBezierPath();for (i,c) in coords.enumerated(){let p=point(c[1],c[0]);let q=CGPoint(x:p.x-left,y:p.y-top);if i==0{path.move(to:q)}else{path.addLine(to:q)}}
             path.lineJoinStyle = .round;path.lineCapStyle = .round
@@ -431,7 +456,7 @@ struct NavPanel: View {
                 if nav.busy { ProgressView() }
                 if !nav.places.isEmpty {
                     VStack(alignment:.leading,spacing:8) {
-                        Text(thai ? "ผลการค้นหา \(nav.places.count)/10" : "Results \(nav.places.count)/10").font(.headline)
+                        Text(thai ? "ผลการค้นหา \(nav.places.count)/30" : "Results \(nav.places.count)/30").font(.headline)
                         Text(nav.searchReference == nil ? (thai ? "ยังไม่มี GPS — ไม่สามารถเรียงตามระยะทาง" : "No GPS — distance sorting unavailable") : (thai ? "ใกล้ → ไกล • ระยะเส้นตรงจาก GPS" : "Nearest → farthest • straight-line distance")).font(.caption).foregroundColor(.secondary)
                         ForEach(Array(nav.places.enumerated()),id: \.element.id) { index,p in
                             Button { nav.choose(p) } label: {

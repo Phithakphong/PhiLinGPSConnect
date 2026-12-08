@@ -4,9 +4,35 @@ import Foundation
 import UIKit
 import AVFoundation
 import MapKit
+import Network
+import Darwin
 
 final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
+    private let wifiMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private var monitoring = false
+    private func gaugeSubnet() -> Bool {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0 else { return false }
+        defer { freeifaddrs(head) }
+        var cursor = head
+        while let item = cursor {
+            let a = item.pointee
+            if String(cString:a.ifa_name) == "en0", let addr = a.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) {
+                var host = [CChar](repeating:0,count:Int(NI_MAXHOST))
+                if getnameinfo(addr,socklen_t(addr.pointee.sa_len),&host,socklen_t(host.count),nil,0,NI_NUMERICHOST) == 0, String(cString:host).hasPrefix("192.168.4.") { return true }
+            }
+            cursor = a.ifa_next
+        }
+        return false
+    }
+    func autoGPS() {
+        guard !monitoring else { return }; monitoring = true
+        wifiMonitor.pathUpdateHandler = { [weak self] path in
+            DispatchQueue.main.async { guard let self = self else { return }; if path.status == .satisfied && self.gaugeSubnet() { self.start() } else if self.running { self.stop() } }
+        }
+        wifiMonitor.start(queue:DispatchQueue(label:"philin.wifi"))
+    }
     private var task: URLSessionDataTask?
     private var generation = UUID()
     private var lastSent = Date.distantPast
@@ -42,7 +68,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         searchLocation.flatMap { abs($0.timestamp.timeIntervalSinceNow) < 30 ? $0 : nil }
     }
     func start() {
-        guard !running else { return }
+        guard !running, gaugeSubnet() else { return }
         running = true; status = "waiting"; count = 0; detail = ""; lastSent = .distantPast
         failures = 0; stoppedSamples = 0; filtered = nil; speedKmh = nil; lastFix = .distantPast
         authorize()
@@ -87,10 +113,12 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
             else { filtered = raw }
             speedKmh = filtered.map { $0 * 3.6 }
         } else { filtered = nil; speedKmh = nil; stoppedSamples = 0 }
+        guard gaugeSubnet() else { if running { stop() }; return }
+        if !running { start() }
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.6.7", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.6.9", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -137,11 +165,11 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLin GPS Connect 1.6.7").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack { Text("PhiLin GPS Connect 1.6.9").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
                         Button { settings.toggle() } label: { Label(tr("ตั้งค่า / Smart Gauge","Settings / Smart Gauge"),systemImage:"gearshape") }.buttonStyle(.bordered)
                         if settings {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.6.7").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.6.9").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         Text(tr("ความเร็วจีพีเอส", "GPS SPEED")).foregroundColor(.cyan)
                         Text(value(speed, "")).font(.system(size: 72, weight: .bold, design: .rounded)).foregroundColor(.green).monospacedDigit()
@@ -149,15 +177,13 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                         HStack { tile(tr("ความแม่นยำ","Accuracy"), value(l?.horizontalAccuracy," m")); tile(tr("ความสูง","Altitude"), value(l.flatMap { $0.verticalAccuracy >= 0 ? $0.altitude : nil }," m")) }
                         HStack { tile(tr("ทิศทาง","Course"), value(l.flatMap { $0.course >= 0 ? $0.course : nil },"°")); tile(tr("ส่งสำเร็จ","Packets sent"), String(gps.count)) }
                         HStack { tile(tr("ละติจูด","Latitude"), value(l?.coordinate.latitude,"",5)); tile(tr("ลองจิจูด","Longitude"), value(l?.coordinate.longitude,"",5)) }
-                        Button { gps.running ? gps.stop() : gps.start() } label: { Text(gps.running ? tr("หยุดส่ง GPS","STOP GPS") : tr("เริ่มส่ง GPS","START GPS")).bold().frame(maxWidth: .infinity).padding(10) }.buttonStyle(.borderedProminent).tint(gps.running ? .red : .green)
-                            Toggle(tr("แผนที่กลางคืน","Night map"),isOn:$nav.night)
-                            Button { nav.portrait.toggle() } label: { Label(nav.portrait ? "90° → 0°" : "0° → 90°",systemImage:"rotate.right") }.buttonStyle(.borderedProminent)
+                        Text(gps.running ? tr("GPS อัตโนมัติ • เปิด","Auto GPS • ON") : tr("GPS อัตโนมัติ • รอ Wi-Fi","Auto GPS • Waiting Wi-Fi")).font(.caption).foregroundColor(.cyan)
                         }
                         NavPanel(nav: nav, gps: gps, thai: thai)
                         if !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
                     }.padding()
-                }.background(Color(red: 0.03, green: 0.07, blue: 0.12)).preferredColorScheme(.dark).onAppear { gps.prepareLocation() }
+                }.background(Color(red: 0.03, green: 0.07, blue: 0.12)).preferredColorScheme(.dark).onAppear { gps.prepareLocation(); gps.autoGPS() }
             }
         }
     }
@@ -185,6 +211,9 @@ struct RoadResponse: Decodable {
 }
 @MainActor final class NavLink: ObservableObject {
     @Published var active = false
+    @Published var candidates: [RoadResponse.Road] = []
+    @Published var profiles: [Int] = []
+    @Published var chosen = -1
     @Published var night = true
     @Published var portrait = false
     private var bearing: Double = 0
@@ -206,7 +235,9 @@ struct RoadResponse: Decodable {
     @Published var origin: OSMPlace?
     @Published var destination: OSMPlace?
     @Published var selectingOrigin = false
-    private var route: RoadResponse.Road?
+    @Published private(set) var route: RoadResponse.Road?
+    @Published private(set) var routeOrigin: CLLocationCoordinate2D?
+    @Published private(set) var routeWarning = ""
     private var tiles: [String:UIImage] = [:]
     private var lastSearch = Date.distantPast
     private var lastFrame = Date.distantPast
@@ -217,7 +248,7 @@ struct RoadResponse: Decodable {
     private var spoken = ""
     private let session: URLSession = {
         let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 5
-        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.6.7 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
+        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.6.9 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
         return URLSession(configuration:c)
     }()
     func search(_ q: String, origin: Bool, fix: CLLocation?, thai: Bool) async {
@@ -282,19 +313,19 @@ struct RoadResponse: Decodable {
         let message: String
         var errorDescription: String? { message }
     }
-    private func getRoute(_ a: CLLocationCoordinate2D,_ b: CLLocationCoordinate2D) async throws -> RoadResponse.Road {
+    private func getRoute(_ a: CLLocationCoordinate2D,_ b: CLLocationCoordinate2D, profile: Int = 0) async throws -> RoadResponse.Road {
         try Task.checkCancellation()
-        do { return try await requestRoute(a,b) }
+        do { return try await requestRoute(a,b,profile:profile) }
         catch let error as RouteFailure where error.code == 154 {
             let span = CLLocation(latitude:a.latitude,longitude:a.longitude).distance(from:CLLocation(latitude:b.latitude,longitude:b.longitude))
             guard span > 1000 else { throw error }
             status = "แบ่งคำนวณเส้นทางระยะไกล / Routing in sections"
             let delta = (b.longitude-a.longitude+540).truncatingRemainder(dividingBy:360)-180
             let mid = CLLocationCoordinate2D(latitude:(a.latitude+b.latitude)/2,longitude:(a.longitude+delta/2+540).truncatingRemainder(dividingBy:360)-180)
-            let first = try await getRoute(a,mid)
+            let first = try await getRoute(a,mid,profile:profile)
             guard let end = first.geometry.coordinates.last, end.count >= 2 else { throw URLError(.cannotParseResponse) }
             let join = CLLocationCoordinate2D(latitude:end[1],longitude:end[0])
-            let second = try await getRoute(join,b)
+            let second = try await getRoute(join,b,profile:profile)
             guard let begin = second.geometry.coordinates.first, begin.count >= 2, meters(join,begin) <= 2 else {
                 throw RouteFailure(code:0,message:"จุดเชื่อมเส้นทางไม่ต่อเนื่อง / Route sections do not connect")
             }
@@ -306,9 +337,9 @@ struct RoadResponse: Decodable {
             return RoadResponse.Road(geometry:.init(coordinates:first.geometry.coordinates + second.geometry.coordinates),distance:first.distance+second.distance,duration:first.duration+second.duration,legs:legs)
         }
     }
-    private func requestRoute(_ a: CLLocationCoordinate2D,_ b: CLLocationCoordinate2D) async throws -> RoadResponse.Road {
+    private func requestRoute(_ a: CLLocationCoordinate2D,_ b: CLLocationCoordinate2D, profile: Int = 0) async throws -> RoadResponse.Road {
         let filter: [String: Any] = ["max_road_class":"trunk", "exclude_toll":true, "exclude_ramp":true, "exclude_restricted":true]
-        let options: [String: Any] = ["use_highways":0, "use_tolls":0, "use_trails":0, "exclude_highways":true, "exclude_tolls":true]
+        let options: [String: Any] = ["use_highways":profile == 0 ? 0.7 : profile == 1 ? 0.05 : 0.3, "shortest":profile == 3, "use_tolls":0, "use_trails":0, "exclude_highways":true, "exclude_tolls":true]
         let payload: [String: Any] = ["locations":[["lat":a.latitude,"lon":a.longitude,"search_filter":filter],["lat":b.latitude,"lon":b.longitude,"search_filter":filter]], "costing":"motorcycle", "costing_options":["motorcycle":options], "format":"osrm", "shape_format":"geojson", "units":"kilometers"]
         var request = URLRequest(url:URL(string:"https://valhalla1.openstreetmap.de/route")!)
         request.httpMethod = "POST"; request.timeoutInterval = 45
@@ -323,7 +354,7 @@ struct RoadResponse: Decodable {
             throw RouteFailure(code:code,message:message)
         }
         if let warnings = root["warnings"] as? [Any], !warnings.isEmpty {
-            throw RouteFailure(code:0,message:"Server cannot verify exclusions: \(warnings)")
+            routeWarning = "ตรวจสอบข้อจำกัดถนน / Check road restrictions: \(warnings)"
         }
         guard let road = try JSONDecoder().decode(RoadResponse.self,from:d).routes.first,
               road.geometry.coordinates.count > 1 else { throw URLError(.cannotParseResponse) }
@@ -331,13 +362,17 @@ struct RoadResponse: Decodable {
     }
     func start(_ fix: CLLocation?) async {
         guard !busy, let b=destination?.coordinate, let a=origin?.coordinate ?? fix?.coordinate else { status="Select destination and GPS / เลือกปลายทางและเปิด GPS";return }
-        busy=true; defer {busy=false}; token=UUID()
-        do { route=try await getRoute(a,b); active=true; hasBearing=false; bearing=0; spoken=""; lastFrame = .distantPast; status="Navigation / นำทาง"; UIApplication.shared.isIdleTimerDisabled=true }
-        catch {status="หาเส้นทางไม่ได้ / Route failed: \(error.localizedDescription)"}
+        busy=true; defer {busy=false}; token=UUID(); routeWarning=""; routeOrigin=a
+        candidates=[]; profiles=[]; chosen = -1; route=nil
+        for profile in [0,1,3] { if let r = try? await getRoute(a,b,profile:profile), !candidates.contains(where:{$0.geometry.coordinates == r.geometry.coordinates}) { candidates.append(r); profiles.append(profile) } }
+        if candidates.isEmpty { status="No route / ไม่พบเส้นทาง" } else { pick(0); status="Select route / เลือกเส้นทาง" }
     }
+    func pick(_ index:Int) { guard candidates.indices.contains(index) else{return}; chosen=index; route=candidates[index] }
+    func activate() { guard route != nil, chosen >= 0 else{return}; active=true; hasBearing=false; bearing=0; spoken=""; lastFrame = .distantPast; status="Navigation / นำทาง"; UIApplication.shared.isIdleTimerDisabled=true }
+
     func stop() async {
         let old = token
-        active=false; token=UUID(); openedSession=nil; route=nil; preview=nil; voice.stopSpeaking(at:.immediate); UIApplication.shared.isIdleTimerDisabled=false
+        candidates=[]; profiles=[]; chosen = -1; active=false; token=UUID(); openedSession=nil; route=nil; routeOrigin=nil; routeWarning=""; preview=nil; voice.stopSpeaking(at:.immediate); UIApplication.shared.isIdleTimerDisabled=false
         status = "หยุดนำทาง / Navigation stopped"
         var r=URLRequest(url:URL(string:"http://192.168.4.1/api/nav/stop?session=\(old.uuidString)")!);r.httpMethod="POST"
         for _ in 0..<3 {
@@ -481,10 +516,6 @@ struct NavPanel: View {
     @State private var query=""
     private func find(_ origin: Bool) async {
         gps.prepareLocation()
-        guard gps.freshSearchLocation != nil else {
-            nav.status = thai ? "กำลังรอ GPS กรุณาค้นหาอีกครั้งเมื่อ GPS พร้อม" : "Waiting for GPS. Search again when ready."
-            return
-        }
         await nav.search(query, origin: origin, fix: gps.freshSearchLocation, thai: thai)
         nav.refreshSearchReference(gps.freshSearchLocation)
     }
@@ -522,11 +553,110 @@ struct NavPanel: View {
                 Button(thai ? "ใช้ตำแหน่งปัจจุบันเป็นต้นทาง":"Use current location as origin"){nav.origin=nil}
                 Text(nav.origin?.display_name ?? (thai ? "ต้นทาง: GPS":"Origin: GPS")).font(.caption)
                 Text(nav.destination?.display_name ?? (thai ? "ยังไม่เลือกปลายทาง":"No destination")).font(.caption)
-                Button(thai ? "เริ่มนำทาง":"Start navigation"){if !gps.running{gps.start()};Task{await nav.start(gps.location)}}.buttonStyle(.borderedProminent).disabled(nav.busy || nav.destination==nil)
+                Button(thai ? "หาเส้นทาง":"Find routes"){Task{await nav.start(gps.location)}}.buttonStyle(.borderedProminent).disabled(nav.busy || nav.destination==nil)
+                ForEach(nav.candidates.indices,id: \.self) { i in
+                    Button { nav.pick(i) } label: { HStack { Circle().fill(nav.profiles[i] == 0 ? Color.green : nav.profiles[i] == 1 ? Color.blue : Color.purple).frame(width:12,height:12); Text(nav.profiles[i] == 0 ? "Main / หลัก" : nav.profiles[i] == 1 ? "Secondary / รอง" : "Shortest / ใกล้"); Spacer(); Text(String(format:"%.1f km • %.0f min",nav.candidates[i].distance/1000,nav.candidates[i].duration/60)); if nav.chosen == i { Image(systemName:"checkmark.circle.fill") } } }.buttonStyle(.bordered)
+                }
+                Text("Traffic: live data unavailable / ไม่มีข้อมูลจราจรสด").font(.caption)
+                Button(thai ? "เริ่มนำทาง":"Start navigation"){nav.activate()}.buttonStyle(.borderedProminent).disabled(nav.chosen < 0 || nav.busy)
             }else{Button(thai ? "หยุดนำทาง":"Stop navigation"){Task{await nav.stop()}}.buttonStyle(.borderedProminent).tint(.red)}
+            if nav.destination != nil || nav.active {
+                InteractiveRouteMap(nav:nav,gps:gps,thai:thai)
+            }
+            if !nav.routeWarning.isEmpty { Text(nav.routeWarning).font(.caption).foregroundColor(.orange) }
             if let image=nav.preview{Image(uiImage:image).resizable().aspectRatio(contentMode:.fit)}
             Text(nav.status).font(.caption)
             Text("© OpenStreetMap contributors • Valhalla • Nominatim • Apple Maps search").font(.caption2)
         }.onReceive(gps.$searchLocation) { fix in nav.refreshSearchReference(fix) }.task(id:nav.active){while nav.active && !Task.isCancelled {await nav.tick(gps.location,speed:gps.speedKmh,thai:thai);try? await Task.sleep(nanoseconds:1_000_000_000)}}
+    }
+}
+
+
+// Independent phone map: browsing never changes the ESP32 navigation frame.
+struct InteractiveRouteMap: View {
+    @ObservedObject var nav: NavLink
+    @ObservedObject var gps: GPSLink
+    let thai: Bool
+    @State private var command = 0
+    @State private var action = "overview"
+    @State private var follow = false
+    @State private var headingUp = false
+    private func move(_ value: String) { action=value; follow=value == "car"; command += 1 }
+    var body: some View {
+        VStack(spacing: 8) {
+            RouteMapView(alternatives:nav.candidates.map{$0.geometry.coordinates}, profiles:nav.profiles, chosen:nav.chosen, coords:nav.route?.geometry.coordinates ?? [], origin:nav.routeOrigin ?? nav.origin?.coordinate ?? gps.location?.coordinate, destination:nav.destination?.coordinate, fix:gps.location, command:command, action:action, follow:$follow, headingUp:headingUp)
+                .frame(height:320).clipShape(RoundedRectangle(cornerRadius:12))
+            Text(thai ? "ควบคุมแผนที่" : "Map controls").font(.headline)
+            HStack {
+                Button("A • \(thai ? "ต้นทาง" : "Origin")") { move("origin") }
+                Button("B • \(thai ? "ปลายทาง" : "Destination")") { move("destination") }
+            }.buttonStyle(.bordered)
+            HStack {
+                Button(thai ? "ทั้งเส้นทาง" : "Overview") { move("overview") }
+                Button(thai ? "ตามรถ" : "Recenter") { move("car") }
+            }.buttonStyle(.bordered)
+            HStack {
+                Button("−") { move("out") }; Button("+") { move("in") }
+            }.buttonStyle(.bordered)
+            HStack {
+                Button(headingUp ? "Heading Up" : "North Up") { headingUp.toggle(); if follow { move("car") } }
+                Button(nav.night ? (thai ? "กลางคืน" : "Night") : (thai ? "กลางวัน" : "Day")) { nav.night.toggle() }
+            }.buttonStyle(.bordered)
+            Button(nav.portrait ? "90° → 0°" : "0° → 90°") { nav.portrait.toggle() }.buttonStyle(.bordered)
+        }
+    }
+}
+struct RouteMapView: UIViewRepresentable {
+    let alternatives: [[[Double]]]
+    let profiles: [Int]
+    let chosen: Int
+    let coords: [[Double]]
+    let origin: CLLocationCoordinate2D?
+    let destination: CLLocationCoordinate2D?
+    let fix: CLLocation?
+    let command: Int
+    let action: String
+    @Binding var follow: Bool
+    let headingUp: Bool
+    final class Coordinator: NSObject, MKMapViewDelegate {
+        var parent: RouteMapView
+        var lastCommand = -1
+        var lastCoords: [[Double]] = []
+        var lastAlternatives: [[[Double]]] = []
+        var lastChosen = -2
+        var pinKey = ""
+        var lastHeadingUp = false
+        init(_ parent: RouteMapView) { self.parent=parent }
+        @objc func touched(_ gesture: UIGestureRecognizer) { if gesture.state == .began { parent.follow=false } }
+        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if let line=overlay as? MKPolyline { let r=MKPolylineRenderer(polyline:line); r.strokeColor = line.title == "0" ? .systemGreen : line.title == "1" ? .systemBlue : line.title == "3" ? .systemPurple : .systemTeal; r.lineWidth=line.subtitle == "selected" ? 6 : 3; return r }
+            return MKOverlayRenderer(overlay:overlay)
+        }
+        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if annotation is MKUserLocation { return nil }
+            let v=MKMarkerAnnotationView(annotation:annotation,reuseIdentifier:nil)
+            let title=annotation.title ?? ""; v.glyphText=title; v.markerTintColor=title == "A" ? .systemGreen : title == "B" ? .systemRed : .systemBlue; v.canShowCallout=true; return v
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> MKMapView {
+        let m=MKMapView(); m.delegate=context.coordinator; m.showsCompass=true; m.showsScale=true; m.isPitchEnabled=false; m.isRotateEnabled=false
+        for g in m.gestureRecognizers ?? [] { if g is UIPanGestureRecognizer || g is UIPinchGestureRecognizer { g.addTarget(context.coordinator,action:#selector(Coordinator.touched(_:))) } }
+        return m
+    }
+    func updateUIView(_ m: MKMapView, context: Context) {
+        let c=context.coordinator; c.parent=self
+        let points=coords.compactMap { a -> CLLocationCoordinate2D? in guard a.count>=2 else{return nil}; let p=CLLocationCoordinate2D(latitude:a[1],longitude:a[0]); return CLLocationCoordinate2DIsValid(p) ? p : nil }
+        let changed=c.lastCoords != coords || c.lastAlternatives != alternatives || c.lastChosen != chosen
+        if changed { c.lastCoords=coords; c.lastAlternatives=alternatives; c.lastChosen=chosen; m.removeOverlays(m.overlays); for i in alternatives.indices where i != chosen { let pts=alternatives[i].filter{$0.count>=2}.map{CLLocationCoordinate2D(latitude:$0[1],longitude:$0[0])}; if pts.count>1 { let line=MKPolyline(coordinates:pts,count:pts.count); line.title=String(profiles[i]); m.addOverlay(line) } }; if points.count>1 { let line=MKPolyline(coordinates:points,count:points.count); line.title=profiles.indices.contains(chosen) ? String(profiles[chosen]) : ""; line.subtitle="selected"; m.addOverlay(line) } }
+        let pins:[(String,CLLocationCoordinate2D?)]=[("A",origin),("B",destination),("•",fix?.coordinate)]
+        let key=pins.map { name,p in p.map { "\(name):\($0.latitude),\($0.longitude)" } ?? name }.joined(separator:";")
+        if key != c.pinKey { c.pinKey=key; m.removeAnnotations(m.annotations); for (name,p) in pins { if let p=p,CLLocationCoordinate2DIsValid(p) { let a=MKPointAnnotation(); a.coordinate=p; a.title=name; m.addAnnotation(a) } } }
+        func center(_ p: CLLocationCoordinate2D?) { if let p=p { m.setRegion(MKCoordinateRegion(center:p,latitudinalMeters:1200,longitudinalMeters:1200),animated:false) } }
+        func overview() { let all=points + [origin,destination].compactMap{$0}; if all.count>1 { let rect=all.reduce(MKMapRect.null) { r,p in let q=MKMapPoint(p); return r.union(MKMapRect(x:q.x,y:q.y,width:1,height:1)) }; m.setVisibleMapRect(rect,edgePadding:UIEdgeInsets(top:35,left:35,bottom:35,right:35),animated:false) } else { center(all.first) } }
+        if c.lastCommand != command { c.lastCommand=command; switch action { case "origin":center(origin); case "destination":center(destination); case "car":center(fix?.coordinate); case "in","out":let r=m.region; let f=action == "in" ? 0.5 : 2.0; m.setRegion(MKCoordinateRegion(center:r.center,span:MKCoordinateSpan(latitudeDelta:min(160,max(0.0002,r.span.latitudeDelta*f)),longitudeDelta:min(350,max(0.0002,r.span.longitudeDelta*f)))),animated:false); default:overview() } } else if changed && !follow && action == "overview" { overview() }
+        if follow,let l=fix { m.setCenter(l.coordinate,animated:false); if headingUp && l.course>=0 && l.speed>=1 { m.camera.heading=l.course } }
+        if !headingUp && (c.lastHeadingUp || m.camera.heading != 0) { m.camera.heading=0 }
+        c.lastHeadingUp=headingUp
     }
 }

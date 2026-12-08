@@ -16,4 +16,6 @@ V1.6.6: Smooth night palette to preserve raster text edges; 30 search results un
 
 V1.6.6: Valhalla motorcycle routing, hard exclusions requested; rejects response warnings and never falls back to car routing. Public server may reject/ignore unsupported options; road data may be incomplete. Obey signs. Duration hours/minutes. Night monotonic luminance transform.
 
-V1.6.7: No app-level trip distance cap. On Valhalla error 154, recursively split at geographic midpoint, join snapped sections within 2m, sum distance/time. Midpoints may be unsuitable; failures are shown, not replaced with car routes. Existing hard exclusions retained; unsupported exclusions still fail closed. No live server or Xcode test.
+V1.6.8: No app-level trip distance cap. On Valhalla error 154, recursively split at geographic midpoint, join snapped sections within 2m, sum distance/time. Midpoints may be unsuitable; failures are shown, not replaced with car routes. Existing hard exclusions retained; unsupported exclusions still fail closed. No live server or Xcode test.
+
+V1.6.8: Interactive Apple MapKit phone preview, A/B, overview, zoom, recenter, North/Heading Up. Gauge frame unchanged. Route warnings visible; verify motorcycle restrictions. Not device tested.

@@ -157,6 +157,7 @@ class OrientationDelegate: NSObject, UIApplicationDelegate {
 @main struct PhiLinGPSConnectApp: App {
     @UIApplicationDelegateAdaptor(OrientationDelegate.self) var orientationDelegate
     @State private var dash = 0
+    @State private var live: [String: Double] = [:]
     @StateObject private var gps = GPSLink()
     @StateObject private var nav = NavLink()
     @AppStorage("thai") private var thai = true
@@ -186,9 +187,11 @@ class OrientationDelegate: NSObject, UIApplicationDelegate {
                 let speed = l == nil ? nil : gps.speedKmh
                 let status = gps.status == "connected" && l == nil ? "waiting" : gps.status
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
-                ScrollView {
+                Group { if page == 12 {
+                    NativeDash(index: dash, data: live, thai: thai).overlay(alignment: .topLeading) { Button { page = 4 } label: { Image(systemName: "chevron.left").padding(12) } }.onLongPressGesture { page = 4 }
+                } else { ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLin GPS Connect 1.8.2").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack { Text("PhiLinapp 1.8.2").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
                         if page == 0 {
                             Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(.cyan).frame(maxWidth:.infinity,alignment:.leading)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow) }
@@ -216,11 +219,11 @@ class OrientationDelegate: NSObject, UIApplicationDelegate {
                             Text(tr("เลือกรูปแบบหน้าปัด","Select dashboard")).font(.headline)
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) {
                                 ForEach(0..<5) { i in
-                                    Button { dash = i; page = 12 } label: { VStack { GaugePreview(index:i).frame(height:85); Text(thai ? ["สปอร์ตคลาสสิก","สปอร์ตดิจิทัล","สมรรถนะสนาม","ข้อมูลเครื่องยนต์","โหมดสนาม"][i] : ["Classic Sport","Sport Digital","Track Performance","Engine Monitor","Track Day"][i]).font(.caption) }.padding(6).background(Color.white.opacity(0.08)).cornerRadius(10) }.buttonStyle(.plain)
+                                    Button { dash = i; page = 12 } label: { VStack { NativeDash(index:i, data:live, thai:thai).aspectRatio(1.8, contentMode:.fit); Text(thai ? ["สปอร์ตคลาสสิก","สปอร์ตดิจิทัล","สมรรถนะสนาม","ข้อมูลเครื่องยนต์","โหมดสนาม"][i] : ["Classic Sport","Sport Digital","Track Performance","Engine Monitor","Track Day"][i]).font(.caption) }.padding(6).background(Color.white.opacity(0.08)).cornerRadius(10) }.buttonStyle(.plain)
                                 }
                             }
                         }
-                        if [12,5,7].contains(page) {
+                        if [5,7].contains(page) {
                             GaugeWeb(tab: page == 12 ? "dashHome" : page == 5 ? "live" : "history", thai: thai, dash: dash).id("\(page)-\(thai)").frame(height: 720)
                         }
                         if [6,8,9,10,11].contains(page) { Text(tr("เตรียมเมนูไว้ • ยังไม่เปิดใช้งาน","Coming soon • Not enabled")).foregroundColor(.secondary) }
@@ -228,6 +231,19 @@ class OrientationDelegate: NSObject, UIApplicationDelegate {
                         if page == 2 && !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
                     }.padding()
+                } } }.task(id: page) {
+                    guard page == 4 || page == 12 else { return }
+                    while !Task.isCancelled {
+                        do { var req = URLRequest(url: URL(string:"http://192.168.4.1/api/live")!); req.timeoutInterval = 2; req.cachePolicy = .reloadIgnoringLocalCacheData
+                            let (bytes, response) = try await URLSession.shared.data(for:req)
+                            guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+                            let obj = try JSONSerialization.jsonObject(with:bytes) as? [String:Any] ?? [:]
+                            var values = obj.compactMapValues { ($0 as? NSNumber)?.doubleValue }
+                            if values["valid"] != 1 { values = [:] } else if values["raw_calibration"] == 1 { values["afr"] = values["afr_estimate"]; values["isc"] = values["isc_raw21"]; values["ign"] = nil; if values["trim_available"] != 1 { values["trim"] = nil } }
+                            if !Task.isCancelled { live = values }
+                        } catch { if !Task.isCancelled { live = [:] } }
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                    }
                 }.background(Color(red: 0.03, green: 0.07, blue: 0.12)).preferredColorScheme(.dark).onAppear { gps.prepareLocation(); gps.autoGPS(); OrientationDelegate.rotate(page == 1) }.onChange(of: page) { p in OrientationDelegate.rotate(p == 1) }
             }
         }
@@ -719,11 +735,27 @@ struct GaugeWeb: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
-struct GaugePreview: View {
- let index: Int
- var body: some View { Canvas { ctx, size in
- let w=size.width, h=size.height
- ctx.fill(Path(CGRect(origin:.zero,size:size)),with:.color(Color(red:0.04,green:0.08,blue:0.13)))
- if index < 2 { let r=min(w,h)*0.34; let c=CGPoint(x:w*0.48,y:h*0.5); for i in 0..<28 { let a=Double(i)*Double.pi*1.5/27+Double.pi*0.75; var p=Path(); p.move(to:CGPoint(x:c.x+CGFloat(cos(a))*r,y:c.y+CGFloat(sin(a))*r)); p.addLine(to:CGPoint(x:c.x+CGFloat(cos(a))*r*0.8,y:c.y+CGFloat(sin(a))*r*0.8)); ctx.stroke(p,with:.color(i>22 ? .red : .cyan),lineWidth:2) }; ctx.draw(Text("--").font(.headline).foregroundColor(.white),at:c) } else { for i in 0..<9 { let x=CGFloat(i%3)*w/3+3; let y=CGFloat(i/3)*h/3+3; ctx.stroke(Path(roundedRect:CGRect(x:x,y:y,width:w/3-6,height:h/3-6),cornerRadius:3),with:.color(.cyan),lineWidth:1); ctx.draw(Text("--").font(.caption).foregroundColor(.white),at:CGPoint(x:x+w/6-3,y:y+h/6-3)) }; if index != 3 { ctx.fill(Path(CGRect(x:4,y:3,width:w-8,height:5)),with:.color(.cyan)) } }
+struct NativeDash: View {
+ let index:Int; let data:[String:Double]; let thai:Bool
+ var body: some View { Canvas { ctx,size in
+ let w=size.width/480, h=size.height/260
+ var c=ctx; c.scaleBy(x:w,y:h)
+ c.fill(Path(CGRect(x:0,y:0,width:480,height:260)),with:.color(Color(red:0.025,green:0.045,blue:0.075)))
+ let colors:[Color]=[.cyan,.green,.yellow,.orange,.red,.purple]
+ func txt(_ s:String,_ x:Double,_ y:Double,_ n:CGFloat,_ color:Color = .white) { c.draw(Text(s).font(.system(size:n,weight:.bold,design:.rounded)).foregroundColor(color),at:CGPoint(x:x,y:y)) }
+ func val(_ k:String)->String { guard let v=data[k],v.isFinite else{return "--"}; return String(format: ["afr","charging_v","ign","trim","inj_ms","o2_v"].contains(k) ? "%.1f":"%.0f",v) }
+ func tile(_ k:String,_ label:String,_ x:Double,_ y:Double,_ width:Double,_ height:Double,_ i:Int) { let r=CGRect(x:x,y:y,width:width,height:height); c.stroke(Path(roundedRect:r,cornerRadius:6),with:.color(colors[i%6].opacity(0.7)),lineWidth:1); txt(label,x+width/2,y+height*0.23,10,colors[i%6]);txt(val(k),x+width/2,y+height*0.65,20) }
+ txt(["CLASSIC SPORT","SPORT DIGITAL","TRACK PERFORMANCE","ENGINE MONITOR","TRACK DAY"][index],240,13,12,.cyan)
+ txt(data["valid"] == 1 ? (data["test"] == 1 ? "TEST":"LIVE") : "WAIT ECU",425,13,10,data["valid"] == 1 ? .green:.orange)
+ let keys=["rpm","coolant_c","charging_v","tps_pct","isc","trim","inj_ms","o2_v","ign"]
+ let labels=["RPM",thai ? "น้ำหล่อเย็น":"COOLANT","VOLT","TPS", "ISC","TRIM","INJ*","O2*","IGN"]
+ if index == 3 { for i in 0..<9 { tile(keys[i],labels[i],Double(i%3)*156+7,Double(i/3)*72+30,150,65,i) } }
+ else if index < 2 {
+ let cx:Double=index == 0 ? 240:155; let cy=125.0; let rpm=data["rpm"] ?? 0
+ for i in 0..<41 { let a=Double(i)/40*Double.pi*1.5+Double.pi*0.75; var p=Path();p.move(to:CGPoint(x:cx+cos(a)*88,y:cy+sin(a)*88));p.addLine(to:CGPoint(x:cx+cos(a)*73,y:cy+sin(a)*73));c.stroke(p,with:.color(colors[min(4,i/9)].opacity(Double(i)*250 <= rpm ? 1:0.4)),lineWidth:4) }
+ txt(val("speed_kmh"),cx,cy,44);txt("KM/H",cx,cy+30,12,.cyan);txt(val("rpm")+" RPM",cx,cy+49,14,.green)
+ if index == 0 { for i in 0..<3 {tile(keys[i+1],labels[i+1],7,Double(i)*69+30,110,62,i);tile(keys[i+4],labels[i+4],363,Double(i)*69+30,110,62,i+3)} } else {for i in 0..<3 {tile(keys[i+1],labels[i+1],275,Double(i)*69+30,195,62,i)}}
+ } else { for i in 0..<40 {c.fill(Path(roundedRect:CGRect(x:10+Double(i)*11.5,y:35,width:9,height:22),cornerRadius:2),with:.color(colors[min(4,i/9)].opacity(Double(i)*250 <= (data["rpm"] ?? 0) ? 1:0.35)))};txt(val("rpm"),120,105,45);txt("RPM",120,137,13,.orange);txt(val("speed_kmh"),355,105,45);txt("KM/H",355,137,13,.cyan);for i in 0..<3 {tile(index == 4 && i == 0 ? "elapsed":keys[i+1],index == 4 && i == 0 ? "TIME (s)":labels[i+1],Double(i)*156+7,160,150,75,i)} }
+ txt("PhiLinapp",240,251,10,.cyan)
  } }
 }

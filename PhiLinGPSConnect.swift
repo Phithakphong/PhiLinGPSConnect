@@ -119,7 +119,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.1", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.2", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -143,7 +143,20 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
     }
 }
 
+class OrientationDelegate: NSObject, UIApplicationDelegate {
+    static var mask: UIInterfaceOrientationMask = .landscape
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask { Self.mask }
+    static func rotate(_ portrait: Bool) {
+        mask = portrait ? .portrait : .landscape
+        for case let scene as UIWindowScene in UIApplication.shared.connectedScenes where scene.activationState == .foregroundActive {
+            scene.windows.first(where: { $0.isKeyWindow })?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { _ in }
+        }
+    }
+}
 @main struct PhiLinGPSConnectApp: App {
+    @UIApplicationDelegateAdaptor(OrientationDelegate.self) var orientationDelegate
+    @State private var dash = 0
     @StateObject private var gps = GPSLink()
     @StateObject private var nav = NavLink()
     @AppStorage("thai") private var thai = true
@@ -175,7 +188,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLin GPS Connect 1.8.1").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack { Text("PhiLin GPS Connect 1.8.2").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
                         if page == 0 {
                             Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(.cyan).frame(maxWidth:.infinity,alignment:.leading)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow) }
@@ -183,11 +196,11 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("จูนตาราง","Tune tables"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("รุ่นรถ","Vehicle model"), "", "bicycle", .purple); menuCard(10, tr("คลัง BIN / XDF","BIN / XDF library"), "", "folder", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
                         } else {
-                            Button { page = 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }.frame(maxWidth:.infinity,alignment:.leading)
+                            Button { page = page == 12 ? 4 : 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }.frame(maxWidth:.infinity,alignment:.leading)
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.1").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.2").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -199,15 +212,23 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                         HStack { tile(tr("ละติจูด","Latitude"), value(l?.coordinate.latitude,"",5)); tile(tr("ลองจิจูด","Longitude"), value(l?.coordinate.longitude,"",5)) }
                         Text(gps.running ? tr("GPS อัตโนมัติ • เปิด","Auto GPS • ON") : tr("GPS อัตโนมัติ • รอ Wi-Fi","Auto GPS • Waiting Wi-Fi")).font(.caption).foregroundColor(.cyan)
                         }
-                        if [4,5,7].contains(page) {
-                            GaugeWeb(tab: page == 4 ? "dashHome" : page == 5 ? "live" : "history", thai: thai).id("\(page)-\(thai)").frame(height: 720)
+                        if page == 4 {
+                            Text(tr("เลือกรูปแบบหน้าปัด","Select dashboard")).font(.headline)
+                            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) {
+                                ForEach(0..<5) { i in
+                                    Button { dash = i; page = 12 } label: { VStack { GaugePreview(index:i).frame(height:85); Text(thai ? ["สปอร์ตคลาสสิก","สปอร์ตดิจิทัล","สมรรถนะสนาม","ข้อมูลเครื่องยนต์","โหมดสนาม"][i] : ["Classic Sport","Sport Digital","Track Performance","Engine Monitor","Track Day"][i]).font(.caption) }.padding(6).background(Color.white.opacity(0.08)).cornerRadius(10) }.buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        if [12,5,7].contains(page) {
+                            GaugeWeb(tab: page == 12 ? "dashHome" : page == 5 ? "live" : "history", thai: thai, dash: dash).id("\(page)-\(thai)").frame(height: 720)
                         }
                         if [6,8,9,10,11].contains(page) { Text(tr("เตรียมเมนูไว้ • ยังไม่เปิดใช้งาน","Coming soon • Not enabled")).foregroundColor(.secondary) }
                         NavPanel(nav: nav, gps: gps, thai: thai).frame(height: page == 1 ? nil : 0).clipped().opacity(page == 1 ? 1 : 0).allowsHitTesting(page == 1).accessibilityHidden(page != 1)
                         if page == 2 && !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
                     }.padding()
-                }.background(Color(red: 0.03, green: 0.07, blue: 0.12)).preferredColorScheme(.dark).onAppear { gps.prepareLocation(); gps.autoGPS() }
+                }.background(Color(red: 0.03, green: 0.07, blue: 0.12)).preferredColorScheme(.dark).onAppear { gps.prepareLocation(); gps.autoGPS(); OrientationDelegate.rotate(page == 1) }.onChange(of: page) { p in OrientationDelegate.rotate(p == 1) }
             }
         }
     }
@@ -272,7 +293,7 @@ struct RoadResponse: Decodable {
     private var spoken = ""
     private let session: URLSession = {
         let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 5
-        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.8.1 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
+        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.8.2 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
         return URLSession(configuration:c)
     }()
     func search(_ q: String, origin: Bool, fix: CLLocation?, thai: Bool) async {
@@ -686,14 +707,23 @@ struct RouteMapView: UIViewRepresentable {
 }
 
 struct GaugeWeb: UIViewRepresentable {
-    let tab: String; let thai: Bool
+    let tab: String; let thai: Bool; let dash: Int
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        let script = "if(typeof show==='function'){show('\(tab)');}"
+        let script = "if(typeof show==='function'){show('\(tab)'); if(typeof webEnglish!=='undefined'){webEnglish=\(!thai);applyWebLanguage();} if('\(tab)'==='dashHome' && typeof renderDash==='function'){dashPage=\(dash);renderDash();}}"
         config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let web = WKWebView(frame: .zero, configuration: config)
         web.load(URLRequest(url: URL(string:"http://192.168.4.1/")!, cachePolicy:.reloadIgnoringLocalCacheData))
         return web
     }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+struct GaugePreview: View {
+ let index: Int
+ var body: some View { Canvas { ctx, size in
+ let w=size.width, h=size.height
+ ctx.fill(Path(CGRect(origin:.zero,size:size)),with:.color(Color(red:0.04,green:0.08,blue:0.13)))
+ if index < 2 { let r=min(w,h)*0.34; let c=CGPoint(x:w*0.48,y:h*0.5); for i in 0..<28 { let a=Double(i)*Double.pi*1.5/27+Double.pi*0.75; var p=Path(); p.move(to:CGPoint(x:c.x+CGFloat(cos(a))*r,y:c.y+CGFloat(sin(a))*r)); p.addLine(to:CGPoint(x:c.x+CGFloat(cos(a))*r*0.8,y:c.y+CGFloat(sin(a))*r*0.8)); ctx.stroke(p,with:.color(i>22 ? .red : .cyan),lineWidth:2) }; ctx.draw(Text("--").font(.headline).foregroundColor(.white),at:c) } else { for i in 0..<9 { let x=CGFloat(i%3)*w/3+3; let y=CGFloat(i/3)*h/3+3; ctx.stroke(Path(roundedRect:CGRect(x:x,y:y,width:w/3-6,height:h/3-6),cornerRadius:3),with:.color(.cyan),lineWidth:1); ctx.draw(Text("--").font(.caption).foregroundColor(.white),at:CGPoint(x:x+w/6-3,y:y+h/6-3)) }; if index != 3 { ctx.fill(Path(CGRect(x:4,y:3,width:w-8,height:5)),with:.color(.cyan)) } }
+ } }
 }

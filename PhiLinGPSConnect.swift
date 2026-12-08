@@ -118,7 +118,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.6.9", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.0", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -146,7 +146,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
     @StateObject private var gps = GPSLink()
     @StateObject private var nav = NavLink()
     @AppStorage("thai") private var thai = true
-    @State private var settings = false
+    @State private var page = 0
     func tr(_ th: String, _ en: String) -> String { thai ? th : en }
     func value(_ v: Double?, _ unit: String, _ digits: Int = 1) -> String {
         guard let v = v, v.isFinite else { return "--" }
@@ -155,6 +155,15 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
     func tile(_ name: String, _ val: String) -> some View {
         VStack(spacing: 8) { Text(name).font(.caption).foregroundColor(.cyan); Text(val).font(.headline).monospacedDigit() }
             .frame(maxWidth: .infinity, minHeight: 76).background(Color.white.opacity(0.07)).cornerRadius(12)
+    }
+    func menuCard(_ target: Int, _ name: String, _ detail: String, _ symbol: String, _ color: Color) -> some View {
+        Button { page = target } label: {
+            HStack(spacing: 14) {
+                Image(systemName: symbol).font(.title2).foregroundColor(color).frame(width:48,height:48).background(color.opacity(0.16)).cornerRadius(12)
+                VStack(alignment:.leading,spacing:5) { Text(name).font(.headline).foregroundColor(.white); Text(detail).font(.caption).foregroundColor(.secondary) }
+                Spacer(); Image(systemName:"chevron.right").foregroundColor(.secondary)
+            }.padding(14).background(Color.white.opacity(0.07)).cornerRadius(16)
+        }.buttonStyle(.plain)
     }
     var body: some Scene {
         WindowGroup {
@@ -165,12 +174,21 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLin GPS Connect 1.6.9").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
-                        Button { settings.toggle() } label: { Label(tr("ตั้งค่า / Smart Gauge","Settings / Smart Gauge"),systemImage:"gearshape") }.buttonStyle(.bordered)
-                        if settings {
+                        HStack { Text("PhiLin GPS Connect 1.8.0").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        if page == 0 {
+                            Text(tr("เมนูหลัก", "Main menu")).font(.headline).foregroundColor(.cyan).frame(maxWidth:.infinity,alignment:.leading)
+                            menuCard(1, tr("นำทาง","Navigation"), tr("ค้นหาสถานที่และเลือกเส้นทาง","Find places and routes"), "location.fill", .cyan)
+                            menuCard(2, tr("เชื่อมต่อ Smart Gauge","Smart Gauge connection"), tr("สถานะการส่งข้อมูล","Connection status"), "wifi", .green)
+                            menuCard(3, tr("ข้อมูล GPS","GPS information"), tr("ความเร็ว พิกัด และความแม่นยำ","Speed, coordinates and accuracy"), "location.circle", .purple)
+                        } else {
+                            Button { page = 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }.frame(maxWidth:.infinity,alignment:.leading)
+                        }
+                        if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.6.9").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.0").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
+                        }
+                        if page == 3 {
                         Text(tr("ความเร็วจีพีเอส", "GPS SPEED")).foregroundColor(.cyan)
                         Text(value(speed, "")).font(.system(size: 72, weight: .bold, design: .rounded)).foregroundColor(.green).monospacedDigit()
                         Text("KM/H")
@@ -179,8 +197,8 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
                         HStack { tile(tr("ละติจูด","Latitude"), value(l?.coordinate.latitude,"",5)); tile(tr("ลองจิจูด","Longitude"), value(l?.coordinate.longitude,"",5)) }
                         Text(gps.running ? tr("GPS อัตโนมัติ • เปิด","Auto GPS • ON") : tr("GPS อัตโนมัติ • รอ Wi-Fi","Auto GPS • Waiting Wi-Fi")).font(.caption).foregroundColor(.cyan)
                         }
-                        NavPanel(nav: nav, gps: gps, thai: thai)
-                        if !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
+                        NavPanel(nav: nav, gps: gps, thai: thai).frame(height: page == 1 ? nil : 0).clipped().opacity(page == 1 ? 1 : 0).allowsHitTesting(page == 1).accessibilityHidden(page != 1)
+                        if page == 2 && !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
                     }.padding()
                 }.background(Color(red: 0.03, green: 0.07, blue: 0.12)).preferredColorScheme(.dark).onAppear { gps.prepareLocation(); gps.autoGPS() }
@@ -248,7 +266,7 @@ struct RoadResponse: Decodable {
     private var spoken = ""
     private let session: URLSession = {
         let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 5
-        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.6.9 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
+        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.8.0 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
         return URLSession(configuration:c)
     }()
     func search(_ q: String, origin: Bool, fix: CLLocation?, thai: Bool) async {

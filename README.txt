@@ -19,3 +19,9 @@ V1.6.6: Valhalla motorcycle routing, hard exclusions requested; rejects response
 V1.6.8: No app-level trip distance cap. On Valhalla error 154, recursively split at geographic midpoint, join snapped sections within 2m, sum distance/time. Midpoints may be unsuitable; failures are shown, not replaced with car routes. Existing hard exclusions retained; unsupported exclusions still fail closed. No live server or Xcode test.
 
 V1.6.8: Interactive Apple MapKit phone preview, A/B, overview, zoom, recenter, North/Heading Up. Gauge frame unchanged. Route warnings visible; verify motorcycle restrictions. Not device tested.
+
+PhiLinapp 1.8.3 — ECU Library
+Native ECU catalog: 107 entries, search, family filter, favorites, recent, per-file details.
+Cloud settings: enter your HTTPS Render base URL and PHILIN_API_KEY (key is session-only). Uses GET /v1/file/<sha256>, checks size and SHA-256, saves privately to ECUCache.
+Offline catalog is metadata only; firmware files are not bundled. No ECU auto-detection, no automatic pair loading, no flashing or tuning. Compatibility remains unverified. Vehicle photos are not bundled; use authorized images later. Existing app color palette and native dashboard/navigation remain unchanged.
+Source only: iOS syntax parsed, no Xcode or Android SDK build/device test performed.

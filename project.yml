@@ -8,6 +8,8 @@ targets:
     platform: iOS
     sources:
       - PhiLinGPSConnect.swift
+      - path: ecu_catalog.json
+        buildPhase: resources
       - path: Assets.xcassets
         buildPhase: resources
     settings:

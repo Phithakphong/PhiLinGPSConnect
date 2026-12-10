@@ -7,6 +7,7 @@ import MapKit
 import Network
 import Darwin
 import WebKit
+import CryptoKit
 
 final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
@@ -119,7 +120,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.2", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.3", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -191,19 +192,19 @@ class OrientationDelegate: NSObject, UIApplicationDelegate {
                     NativeDash(index: dash, data: live, thai: thai).overlay(alignment: .topLeading) { Button { page = 4 } label: { Image(systemName: "chevron.left").padding(12) } }.onLongPressGesture { page = 4 }
                 } else { ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLinapp 1.8.2").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack { Text("PhiLinapp 1.8.3").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
                         if page == 0 {
                             Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(.cyan).frame(maxWidth:.infinity,alignment:.leading)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow) }
                             Text(tr("จูนและไฟล์","Tuning and files")).foregroundColor(.cyan).frame(maxWidth:.infinity,alignment:.leading)
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("จูนตาราง","Tune tables"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("รุ่นรถ","Vehicle model"), "", "bicycle", .purple); menuCard(10, tr("คลัง BIN / XDF","BIN / XDF library"), "", "folder", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("จูนตาราง","Tune tables"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); menuCard(10, tr("คลัง BIN / XDF","BIN / XDF library"), "", "folder", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
                         } else {
                             Button { page = page == 12 ? 4 : 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }.frame(maxWidth:.infinity,alignment:.leading)
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.2").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.3").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -226,7 +227,8 @@ class OrientationDelegate: NSObject, UIApplicationDelegate {
                         if [5,7].contains(page) {
                             GaugeWeb(tab: page == 12 ? "dashHome" : page == 5 ? "live" : "history", thai: thai, dash: dash).id("\(page)-\(thai)").frame(height: 720)
                         }
-                        if [6,8,9,10,11].contains(page) { Text(tr("เตรียมเมนูไว้ • ยังไม่เปิดใช้งาน","Coming soon • Not enabled")).foregroundColor(.secondary) }
+                        if page == 9 || page == 10 { ECULibraryView(thai: thai) }
+                        if [6,8,11].contains(page) { Text(tr("เตรียมเมนูไว้ • ยังไม่เปิดใช้งาน","Coming soon • Not enabled")).foregroundColor(.secondary) }
                         NavPanel(nav: nav, gps: gps, thai: thai).frame(height: page == 1 ? nil : 0).clipped().opacity(page == 1 ? 1 : 0).allowsHitTesting(page == 1).accessibilityHidden(page != 1)
                         if page == 2 && !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
@@ -309,7 +311,7 @@ struct RoadResponse: Decodable {
     private var spoken = ""
     private let session: URLSession = {
         let c = URLSessionConfiguration.default; c.timeoutIntervalForRequest = 5
-        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.8.2 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
+        c.httpAdditionalHeaders = ["User-Agent":"PhiLinGPSConnect/1.8.3 (https://github.com/Phithakphong/PhiLinGPSConnect)"]
         return URLSession(configuration:c)
     }()
     func search(_ q: String, origin: Bool, fix: CLLocation?, thai: Bool) async {
@@ -758,4 +760,74 @@ struct NativeDash: View {
  } else { for i in 0..<40 {c.fill(Path(roundedRect:CGRect(x:10+Double(i)*11.5,y:35,width:9,height:22),cornerRadius:2),with:.color(colors[min(4,i/9)].opacity(Double(i)*250 <= (data["rpm"] ?? 0) ? 1:0.35)))};txt(val("rpm"),120,105,45);txt("RPM",120,137,13,.orange);txt(val("speed_kmh"),355,105,45);txt("KM/H",355,137,13,.cyan);for i in 0..<3 {tile(index == 4 && i == 0 ? "elapsed":keys[i+1],index == 4 && i == 0 ? "TIME (s)":labels[i+1],Double(i)*156+7,160,150,75,i)} }
  txt("PhiLinapp",240,251,10,.cyan)
  } }
+}
+
+// PhiLin offline catalog. Selection is for inspection only; no ECU write path.
+private struct ECUFileInfo: Codable, Identifiable {
+    let name: String, kind: String, sha256: String
+    let size: Int
+    var id: String { kind + sha256 }
+}
+private struct ECUModelInfo: Codable, Identifiable {
+    let id: String, name: String, family: String, ecuCode: String
+    let hasBin: Bool, hasXdf: Bool
+    let files: [ECUFileInfo]
+}
+private struct ECULibraryView: View {
+    let thai: Bool
+    @State private var models: [ECUModelInfo] = []
+    @State private var query = "", family = "", filter = 0
+    @State private var selected: ECUModelInfo?
+    @AppStorage("ecuFavoriteIDs") private var favorites = ""
+    @AppStorage("ecuRecentID") private var recent = ""
+    @AppStorage("ecuAPIBase") private var apiBase = ""
+    @State private var apiKey = ""
+    @State private var configure = false, busy = false
+    @State private var message = ""
+    @State private var loadFailed = false
+    private let accent = Color.cyan
+    func tr(_ th: String,_ en: String) -> String { thai ? th : en }
+    var favoriteSet: Set<String> { Set(favorites.split(separator: "|").map(String.init)) }
+    var visible: [ECUModelInfo] { models.filter { m in
+        (family.isEmpty || m.family == family) && (query.trimmingCharacters(in: .whitespaces).isEmpty || (m.id + " " + m.name + " " + m.ecuCode).localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespaces))) && (filter == 0 || (filter == 1 && m.hasBin && m.hasXdf) || (filter == 2 && favoriteSet.contains(m.id)) || (filter == 3 && recent == m.id))
+    } }
+    func toggle(_ m: ECUModelInfo) { var set = favoriteSet; if set.contains(m.id) { set.remove(m.id) } else { set.insert(m.id) }; favorites = set.sorted().joined(separator: "|") }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack { Label(tr("คลังรถและไฟล์จูน","ECU Library"), systemImage: "externaldrive").font(.title2.bold()).foregroundColor(accent); Spacer(); Button { configure.toggle() } label: { Label(tr("ตั้งค่า Cloud","Cloud settings"),systemImage: "cloud") } }
+            Text(tr("ออฟไลน์ • ตรวจสอบไฟล์เท่านั้น","Offline catalog • inspection only")).font(.caption).foregroundColor(.secondary)
+            HStack { stat(tr("รายการ ECU","ECU entries"),models.count); stat(tr("มี BIN + XDF","Has BIN + XDF"),models.filter{$0.hasBin && $0.hasXdf}.count); stat(tr("ตระกูลรถ","Families"),Set(models.map(\.family)).count) }
+            TextField(tr("ค้นหารุ่นรถ / รหัส ECU","Search model / ECU code"),text:$query).textFieldStyle(.roundedBorder)
+            HStack { Picker(tr("ตระกูลรถ","Family"),selection:$family) { Text(tr("ทุกรุ่น","All models")).tag(""); ForEach(Array(Set(models.map(\.family))).sorted(),id:\.self) { Text($0).tag($0) } }; Spacer(); Picker(tr("ตัวกรอง","Filter"),selection:$filter) { Text(tr("ทั้งหมด","All")).tag(0); Text(tr("ครบคู่","Both files")).tag(1); Text(tr("รายการโปรด","Favorites")).tag(2); Text(tr("ล่าสุด","Recent")).tag(3) }.pickerStyle(.menu) }
+            Text(tr("พบ \(visible.count) รายการ","\(visible.count) results")).font(.caption).foregroundColor(.secondary)
+            if loadFailed { Text(tr("อ่านฐานข้อมูลไม่ได้","Cannot read catalog")).foregroundColor(.orange) }
+            else if visible.isEmpty { Text(tr("ไม่พบรายการ","No results")).foregroundColor(.secondary) }
+            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) { ForEach(visible) { m in
+                VStack(alignment:.leading,spacing:8) {
+                    HStack { Image(systemName:"bicycle").font(.title2).foregroundColor(accent); Text(m.id).font(.headline).foregroundColor(accent); Spacer(); Button { toggle(m) } label: { Image(systemName:favoriteSet.contains(m.id) ? "star.fill" : "star").foregroundColor(.yellow) }.buttonStyle(.plain) }
+                    Text(m.name).font(.subheadline); Text(m.ecuCode).font(.caption).foregroundColor(.secondary)
+                    HStack { fileBadge("BIN",m.hasBin); fileBadge("XDF",m.hasXdf) }
+                    Button { selected = m; recent = m.id; message = "" } label: { Text(tr("ดู / เลือกไฟล์","View / select files")).frame(maxWidth:.infinity) }.buttonStyle(.bordered)
+                }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(Color.white.opacity(0.055)).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5))).cornerRadius(12)
+            } }
+        }.onAppear { if models.isEmpty { do { guard let url = Bundle.main.url(forResource:"ecu_catalog",withExtension:"json") else { throw URLError(.fileDoesNotExist) }; models = try JSONDecoder().decode([ECUModelInfo].self,from:Data(contentsOf:url)) } catch { loadFailed = true } } }
+        .sheet(isPresented:$configure) { NavigationStack { Form { TextField("HTTPS API URL",text:$apiBase).textInputAutocapitalization(.never).autocorrectionDisabled(); SecureField(tr("รหัส API (ใช้ในรอบนี้)","API key (this session)"),text:$apiKey); Text(tr("ใช้ URL ของ Render และ PHILIN_API_KEY ของคุณ ไม่ต้องใส่ GitHub Token","Use your Render URL and PHILIN_API_KEY, not your GitHub token.")) }.navigationTitle(tr("ตั้งค่า Cloud","Cloud settings")).toolbar { ToolbarItem(placement:.confirmationAction) { Button(tr("เสร็จ","Done")) { configure = false } } } } }
+        .sheet(item:$selected) { m in NavigationStack { List { Section { Text(m.name); Text(m.ecuCode); Text(tr("ยังไม่ยืนยันความเข้ากันได้กับ ECU จริง • ห้ามแฟลช","ECU compatibility not verified • Do not flash")).foregroundColor(.orange) }; Section(tr("ไฟล์ในฐานข้อมูล","Catalog files")) { ForEach(m.files) { f in VStack(alignment:.leading,spacing:6) { Text(f.name).font(.subheadline); Text("\(f.kind.uppercased()) • \(f.size) B").font(.caption); Button(tr("ดาวน์โหลดตรวจ SHA-256","Download & verify SHA-256")) { Task { await download(f) } }.disabled(busy) } } }; if !message.isEmpty { Text(message) }; if busy { ProgressView() } }.navigationTitle(m.id).toolbar { ToolbarItem(placement:.confirmationAction) { Button(tr("ปิด","Close")) { selected = nil }.disabled(busy) } }.interactiveDismissDisabled(busy) } }
+    }
+    func stat(_ label:String,_ count:Int) -> some View { VStack { Text("\(count)").font(.title2.bold()).foregroundColor(accent); Text(label).font(.caption) }.frame(maxWidth:.infinity).padding(8).background(Color.white.opacity(0.06)).cornerRadius(10) }
+    func fileBadge(_ label:String,_ exists:Bool) -> some View { Label(label,systemImage:exists ? "checkmark.circle" : "minus.circle").font(.caption).foregroundColor(exists ? .green : .secondary) }
+    @MainActor func download(_ f:ECUFileInfo) async {
+        guard !busy else { return }; guard let url = URL(string:apiBase.trimmingCharacters(in:.whitespacesAndNewlines)), url.scheme == "https", url.host != nil, url.user == nil, url.password == nil, url.query == nil, url.fragment == nil, !apiKey.isEmpty else { message = tr("ตั้งค่า HTTPS API และรหัส API ก่อน","Set HTTPS API and API key first"); return }
+        busy = true; defer { busy = false }; message = tr("กำลังดาวน์โหลด","Downloading")
+        do {
+            let target = url.appendingPathComponent("v1").appendingPathComponent("file").appendingPathComponent(f.sha256)
+            var req = URLRequest(url:target); req.timeoutInterval = 60; req.setValue("Bearer " + apiKey,forHTTPHeaderField:"Authorization")
+            let (data,response) = try await URLSession.shared.data(for:req)
+            guard (response as? HTTPURLResponse)?.statusCode == 200, response.url?.host == target.host, response.url?.scheme == "https", data.count == f.size, SHA256.hash(data:data).map({String(format:"%02x",$0)}).joined() == f.sha256 else { throw URLError(.cannotDecodeContentData) }
+            let folder = try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("ECUCache",isDirectory:true)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:nil)
+            try data.write(to:folder.appendingPathComponent(f.sha256+"."+f.kind),options:.atomic)
+            message = tr("ตรวจ SHA-256 ผ่าน • เก็บในแอปแล้ว (ไม่ใช่การรับรอง ECU)","SHA-256 verified • saved in app (not ECU compatibility)")
+        } catch { message = tr("ดาวน์โหลดหรือยืนยันไฟล์ไม่สำเร็จ","Download or verification failed") }
+    }
 }

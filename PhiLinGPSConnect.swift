@@ -776,16 +776,20 @@ private struct ECUModelInfo: Codable, Identifiable {
 private struct ECULibraryView: View {
     let thai: Bool
     @State private var models: [ECUModelInfo] = []
-    @State private var query = "", family = "", filter = 0
+    @State private var query = ""
+    @State private var family = ""
+    @State private var filter = 0
     @State private var selected: ECUModelInfo?
     @AppStorage("ecuFavoriteIDs") private var favorites = ""
     @AppStorage("ecuRecentID") private var recent = ""
     @AppStorage("ecuAPIBase") private var apiBase = ""
     @State private var apiKey = ""
-    @State private var configure = false, busy = false
+    @State private var configure = false
+    @State private var busy = false
     @State private var message = ""
     @State private var loadFailed = false
     private let accent = Color.cyan
+    init(thai: Bool) { self.thai = thai }
     func tr(_ th: String,_ en: String) -> String { thai ? th : en }
     var favoriteSet: Set<String> { Set(favorites.split(separator: "|").map(String.init)) }
     var visible: [ECUModelInfo] { models.filter { m in

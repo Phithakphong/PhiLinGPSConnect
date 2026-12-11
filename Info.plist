@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.8.10</string>
+	<string>1.8.12</string>
 	<key>CFBundleVersion</key>
-	<string>30</string>
+	<string>32</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
@@ -33,6 +33,8 @@
 			</dict>
 		</dict>
 	</dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Connect to your PhiLin seat module to read vehicle telemetry.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connect to your PhiLin dashboard over local Wi-Fi.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
@@ -49,7 +51,5 @@
 		<string>UIInterfaceOrientationLandscapeRight</string>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
-	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Connect to your PhiLin seat module to read vehicle telemetry.</string>
 </dict>
 </plist>

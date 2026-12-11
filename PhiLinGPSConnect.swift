@@ -121,7 +121,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.10", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.12", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -226,7 +226,8 @@ private struct VehicleThumb: View {
 }
 // Direct read-only BLE link. No ECU writes; the gauge keeps its original notify channel.
 struct AFRCell {
-    var count=0; var sum=0.0
+    var count=0; var sum=0.0; var sumSq=0.0
+    var deviation: Double? { count>1 ? sqrt(max(0,sumSq/Double(count)-pow(sum/Double(count),2))) : nil }
     var mapCount=0; var mapSum=0.0
     var injCount=0; var injSum=0.0
     var referenceCount=0; var referenceSum=0.0
@@ -236,7 +237,9 @@ struct AFRCell {
 struct AFRProfile: Codable, Identifiable {
     struct Limit: Codable, Identifiable { let name: String; let values: [Double]; var id: String { name } }
     let id: String, name: String, ecuCode: String, binName: String, xdfName: String, binSHA: String, xdfSHA: String, mapName: String
+    struct FileMap: Codable, Identifiable { let id: String, name: String, kind: String, formula: String; let values: [Double] }
     let rpm: [Double], tps: [Double], limits: [Limit]
+    let fileMaps: [FileMap]?
     func bin(_ r: Double, _ t: Double) -> Int? {
         guard r.isFinite, t.isFinite, let lo=rpm.first, let hi=rpm.last, let tl=tps.first, let th=tps.last, r>=lo, r<=hi, t>=tl, t<=th else { return nil }
         guard let row=rpm.indices.min(by:{abs(rpm[$0]-r)<abs(rpm[$1]-r)}),let col=tps.indices.min(by:{abs(tps[$0]-t)<abs(tps[$1]-t)}) else{return nil}
@@ -249,6 +252,7 @@ struct AFRProfile: Codable, Identifiable {
 private func afrHint(_ c: AFRCell, _ target: Double?, _ thai: Bool) -> String {
     if c.count == 0 { return thai ? "รอข้อมูล" : "No data" }
     if c.count < 10 { return thai ? "เก็บข้อมูลเพิ่ม" : "More samples" }
+    guard let sd=c.deviation,sd<=0.5 else { return thai ? "ข้อมูลไม่นิ่ง" : "Unstable data" }
     guard let target=target, let mean=c.mean else { return thai ? "ตั้งเป้าหมาย" : "Set target" }
     let delta=mean-target
     if delta > 0.2+1e-9 { return thai ? "ตรวจเพิ่มน้ำมัน?" : "Check richer?" }
@@ -267,12 +271,26 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func setAFRProfile(_ p: AFRProfile) { if afrProfile?.id != p.id { afrProfile=p;clearAFR() } }
     @Published var afrSamples: [Double?] = []
     @Published var afrCells: [Int: AFRCell] = [:]
+    @Published var phaseCells: [Int: [Int: AFRCell]] = [:]
+    private var phasePrevious: (Date,Double,Double)?
+    private var steadySince: Date?
+    private func phase(_ rpm:Double,_ tps:Double)->Int {
+        let now=Date(); defer { phasePrevious=(now,rpm,tps) }
+        guard let (last,r,t)=phasePrevious, now.timeIntervalSince(last)>0.05, now.timeIntervalSince(last)<1.5 else {steadySince=nil;return 4}
+        let dt=now.timeIntervalSince(last), rate=(tps-t)/dt, dr=abs(rpm-r)/dt
+        if rate>3 {steadySince=nil;return 2};if rate < -3 {steadySince=nil;return 3}
+        if abs(rate)<=1.5 && dr<=250 {if steadySince==nil {steadySince=now};if let since=steadySince,now.timeIntervalSince(since)>=1 {return 1}} else {steadySince=nil}
+        return 4
+    }
+    func phaseCell(_ k:Int,_ phase:Int)->AFRCell { phase==0 ? (afrCells[k] ?? AFRCell()) : (phaseCells[phase]?[k] ?? AFRCell()) }
+    func correction(_ k:Int)->Double? { let c=phaseCell(k,1);guard c.count>=10,let sd=c.deviation,sd<=0.5,let a=c.mean,let t=afrTargets[k],t>0 else{return nil};return 100*(a/t-1) }
+
     @Published var afrTargets: [Int: Double] = [:]
     @Published var comparison: [Double] = []
     @Published var compareMessage = ""
     private var lastComparedSample = Date.distantPast
     private var compareURL: URL?
-    func clearAFR() { afrSamples=[]; afrCells=[:]; afrTargets=[:]; comparison=[]; compareURL=nil; lastComparedSample = lastSample; compareMessage="" }
+    func clearAFR() { afrSamples=[]; afrCells=[:]; phaseCells=[:]; phasePrevious=nil;steadySince=nil; afrTargets=[:]; comparison=[]; compareURL=nil; lastComparedSample = lastSample; compareMessage="" }
     func captureReference(_ raw: String, thai: Bool) {
         guard state == "live", Date().timeIntervalSince(lastSample)<1, let est=values["afr"], let rpm=values["rpm"], let tps=values["tps_pct"], lastComparedSample != lastSample else { compareMessage=thai ? "รอเฟรม AFR ใหม่ที่ใช้ได้" : "Wait for a fresh valid AFR frame"; return }
         guard let ref=Double(raw.replacingOccurrences(of:",",with:".")), ref.isFinite, (8...25).contains(ref), comparison.count<10000 else { compareMessage=thai ? "กรอก AFR อ้างอิง 8–25 (สูงสุด 10,000 คู่)" : "Enter reference AFR 8–25 (max 10,000 pairs)"; return }
@@ -284,15 +302,14 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     }
     private func sampleAFR(_ x:[String:Double]) {
         afrSamples.append(x["afr"]);if afrSamples.count>120{afrSamples.removeFirst()}
-        guard let a=x["afr"],a.isFinite,let rpm=x["rpm"],let tps=x["tps_pct"],let key=afrProfile?.bin(rpm,tps) else{return}
-        var cell=afrCells[key] ?? AFRCell()
-        if cell.count<1000000 {
-            cell.count+=1;cell.sum+=a
-            if let map=x["map_kpa"],map.isFinite {cell.mapCount+=1;cell.mapSum+=map}
-            if let inj=x["inj_ms"],inj.isFinite {cell.injCount+=1;cell.injSum+=inj}
-            afrCells[key]=cell
-        }
+        guard let rpm=x["rpm"],let tps=x["tps_pct"],rpm.isFinite,tps.isFinite,rpm>0,(0...100).contains(tps) else {phasePrevious=nil;steadySince=nil;return}
+        let ph=phase(rpm,tps)
+        guard let a=x["afr"],a.isFinite,(8...25).contains(a),let inj=x["inj_ms"],inj>0,let key=afrProfile?.bin(rpm,tps) else{return}
+        func add(_ old:AFRCell)->AFRCell {var cell=old;guard cell.count<1000000 else{return cell};cell.count+=1;cell.sum+=a;cell.sumSq+=a*a
+            if let map=x["map_kpa"],map.isFinite {cell.mapCount+=1;cell.mapSum+=map};cell.injCount+=1;cell.injSum+=inj;return cell}
+        afrCells[key]=add(afrCells[key] ?? AFRCell());var group=phaseCells[ph] ?? [:];group[key]=add(group[key] ?? AFRCell());phaseCells[ph]=group
     }
+
     @Published var runActive = false
     @Published var runCount = 0
     @Published var runError = false
@@ -338,7 +355,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private func startScan() { guard enabled, peer == nil else { return }; state = "scan"; central?.scanForPeripherals(withServices:[Self.service],options:nil) }
     func choose(_ p: CBPeripheral) { retries=0; connect(p) }
     private func connect(_ p:CBPeripheral) { central?.stopScan(); devices=[]; peer=p;state="connecting";p.delegate=self;central?.connect(p,options:nil);let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+12){[weak self] in guard let self=self,self.enabled,self.attempt==stamp,self.state=="connecting",self.peer?.identifier==p.identifier else{return};self.central?.cancelPeripheralConnection(p)} }
-    func stop() { afrSamples=[]; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; state="off"; lastSequence=nil }
+    func stop() { afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; state="off"; lastSequence=nil }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state == .poweredOn { startScan() } else { stopRun();values=[:]; state=enabled ? "bluetooth":"off"; timer?.invalidate(); timer=nil; peer=nil; characteristic=nil; pending=false; lastSequence=nil }
     }
@@ -349,7 +366,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func centralManager(_ central:CBCentralManager,didConnect peripheral:CBPeripheral) { guard enabled, peer?.identifier==peripheral.identifier else { central.cancelPeripheralConnection(peripheral);return }; peripheral.delegate=self; peripheral.discoverServices([Self.service]) }
     func centralManager(_ central:CBCentralManager,didFailToConnect peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
-    private func lost(_ p:CBPeripheral) { afrSamples=[]; guard peer?.identifier==p.identifier else { return }; stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
+    private func lost(_ p:CBPeripheral) { afrSamples=[];phasePrevious=nil;steadySince=nil; guard peer?.identifier==p.identifier else { return }; stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
     func peripheral(_ peripheral:CBPeripheral,didDiscoverServices error:Error?) { guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let service=peripheral.services?.first(where:{$0.uuid==Self.service}) else { state="unsupported";return }; peripheral.discoverCharacteristics([Self.snapshot],for:service) }
     func peripheral(_ peripheral:CBPeripheral,didDiscoverCharacteristicsFor service:CBService,error:Error?) {
         guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let c=service.characteristics?.first(where:{$0.uuid==Self.snapshot && $0.properties.contains(.read)}) else { state="unsupported";return }
@@ -366,7 +383,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard peer?.identifier==peripheral.identifier,characteristic.uuid==Self.snapshot else{return};pending=false
         guard error==nil,let d=characteristic.value,d.count==20 else{afrSamples=[];values=[:];state="waiting";return};let a=Array(d);guard a[0]==0xA6 else{afrSamples=[];values=[:];state="unsupported";return}
         lastReply=Date();let seq=Int(a[18])*256+Int(a[19]);let v=Int(a[16])*256+Int(a[17]);version="\(v/100).\(v%100)"
-        guard a[1]&1 != 0 else{afrSamples=[];values=[:];state="waiting";lastSequence=nil;return}
+        guard a[1]&1 != 0 else{afrSamples=[];phasePrevious=nil;steadySince=nil;values=[:];state="waiting";lastSequence=nil;return}
         let newSample = lastSequence != seq
         if newSample { lastSequence=seq;lastSample=Date();samples.append(Double(Int(a[2])*256+Int(a[3])));if samples.count>120{samples.removeFirst()} }
         guard Date().timeIntervalSince(lastSample)<2 else{values=[:];state="waiting";return}
@@ -427,7 +444,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 } else { ScrollView {
                     VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.10").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.12").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -459,12 +476,13 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                             Text(tr("จูนและไฟล์","Tuning and files")).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("จูนตาราง","Tune tables"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); menuCard(10, tr("คลัง BIN / XDF","BIN / XDF library"), "", "folder", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
+                            menuCard(15, tr("ศูนย์อัปเดต","Update Center"), "", "arrow.up.circle", accent)
                         } else {
                             Button { page = page == 12 ? 4 : 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }.frame(maxWidth:.infinity,alignment:.leading)
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.10").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.12").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -489,6 +507,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if (page == 7 && direct) || page == 14 { PhoneRunsView(seat:seat,thai:thai,accent:accent) }
                         if page == 13 { SeatUpdateHelp(thai:thai,accent:accent,version:seat.version) }
+                        if page == 15 { PhiLinUpdateCenter(thai: thai, accent: accent) }
                         if page == 9 || page == 10 { ECULibraryView(thai: thai, theme: appTheme, onProfile: { p in seat.setAFRProfile(p); page=11 }) }
                         if page == 5 && direct {
                             Text(seat.label(thai)).foregroundColor(accent)
@@ -1181,6 +1200,18 @@ private struct AFRLabView: View {
     @ObservedObject var seat: SeatDirect
     let thai: Bool; let accent: Color
     @State private var reference=""
+    @State private var phaseFilter=0
+    @State private var mapTab=0
+    @State private var mapChoice=0
+    @State private var mode=0
+    @State private var zoom=1.0
+    @State private var fit=false
+    @State private var offset=CGSize.zero
+    @State private var dragStart:CGSize? = nil
+    @State private var code=""
+    @State private var matchMessage=""
+    @State private var matchedOnly=false
+
     @State private var profiles:[AFRProfile]=[]
     @State private var reset=false
     func tr(_ th:String,_ en:String)->String{thai ? th:en}
@@ -1197,7 +1228,7 @@ private struct AFRLabView: View {
         seat.afrTargets[key]=v;targetError=false;targetFocused=false
     }
     func cellView(_ key:Int)->some View {
-        let c=seat.afrCells[key] ?? AFRCell()
+        let c=seat.phaseCell(key,phaseFilter)
         let active = seat.state == "live" && seat.values["rpm"].flatMap { rpm in seat.values["tps_pct"].flatMap { seat.afrProfile?.bin(rpm,$0) } } == key
         return Button { choose(key) } label: {
             VStack(spacing:3) {
@@ -1208,7 +1239,7 @@ private struct AFRLabView: View {
         }.buttonStyle(.plain)
     }
     @ViewBuilder func detail(_ key:Int)->some View {
-        let c=seat.afrCells[key] ?? AFRCell()
+        let c=seat.phaseCell(key,phaseFilter)
         let target=seat.afrTargets[key]
         VStack(alignment:.leading,spacing:8) {
             Text(tr("วิเคราะห์ช่องที่เลือก","Selected cell analysis")).font(.headline).foregroundColor(accent)
@@ -1217,7 +1248,11 @@ private struct AFRLabView: View {
             Text(tr("เป้าหมาย: ","Target: ")+number(target)+"  |  Δ "+number(c.mean.flatMap{m in target.map{m-$0}})).monospacedDigit()
             HStack { TextField(tr("ตั้ง AFR เป้าหมายช่องนี้","Set cell AFR target"),text:$targetInput).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).focused($targetFocused);Button(tr("บันทึก","Save")){saveTarget(key)}.buttonStyle(.bordered);Button(tr("ล้าง","Clear")){seat.afrTargets.removeValue(forKey:key);targetInput="";targetError=false;targetFocused=false}.buttonStyle(.bordered) }
             if targetError {Text(tr("กรอกตัวเลข 8–25 (ช่วงรับค่า ไม่ใช่ช่วงแนะนำ)","Enter 8–25 (input range, not a recommendation)")).font(.caption).foregroundColor(.yellow)}
-            Text(tr("น้ำมัน: ","Fuel: ")+afrHint(c,target,thai)).foregroundColor(.yellow)
+            let steady=seat.phaseCell(key,1)
+            Text(tr("ช่วงนิ่ง: ","Steady: ")+String(steady.count)+tr(" เฟรม • SD "," frames • SD ")+number(steady.deviation)).font(.caption)
+            Text(tr("น้ำมันทางทฤษฎี (ช่วงนิ่ง): ","Theoretical fuel (steady): ")+(seat.correction(key).map{String(format:"%+.2f%%",$0)} ?? tr("ข้อมูลไม่พอ","Insufficient data"))).foregroundColor(.yellow)
+            Text(tr("สมมติอากาศคงที่ • ไม่ใช่ค่าจูนจริง • AFR/TPS ยังประมาณ","Assumes constant air • not a tuning value • AFR/TPS estimated")).font(.caption)
+            Text(tr("น้ำมัน: ","Fuel: ")+afrHint(steady,target,thai)).foregroundColor(.yellow)
             Text(tr("อากาศ: ตรวจ MAP/TPS • ไม่สั่งเพิ่มหรือลด","Air: check MAP/TPS • no adjustment direction")).foregroundColor(.yellow)
             Text("MAP*: "+number(c.mapCount>0 ? c.mapSum/Double(c.mapCount):nil)+" kPa | INJ*: "+number(c.injCount>0 ? c.injSum/Double(c.injCount):nil)+" ms").font(.caption)
             Text(tr("ไฟจุดระเบิด: ต้องมีข้อมูลองศาไฟ แรงบิด และการน็อก","Ignition: requires timing, torque and knock data")).foregroundColor(.yellow)
@@ -1225,13 +1260,57 @@ private struct AFRLabView: View {
             Text(tr("คำแนะนำเป็นเพียงจุดตรวจสอบจาก AFR ประมาณเทียบเป้าหมายที่คุณกำหนด ไม่ใช่คำสั่งจูน ต้องยืนยันด้วย Wideband ก่อนปรับจริง","Hints only compare estimated AFR with your target. Verify with wideband before tuning; no ECU adjustment is commanded.")).font(.caption).foregroundColor(.secondary)
         }.padding(10).frame(maxWidth:.infinity,alignment:.leading).overlay(RoundedRectangle(cornerRadius:8).stroke(accent.opacity(0.65)))
     }
+    func selectProfile(_ p:AFRProfile) { seat.setAFRProfile(p);selectedKey=nil;targetInput="";targetError=false;offset = .zero;mapChoice=0 }
+    func matchCode() {
+        let q=code.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()
+        let list=profiles.filter{$0.ecuCode.uppercased()==q}
+        matchedOnly = !list.isEmpty
+        if list.count==1 {selectProfile(list[0]);matchMessage=tr("พบคู่ไฟล์เดียว • อ้างอิงคลังเท่านั้น","One catalog pair matched • reference only")}
+        else {matchMessage=list.isEmpty ? tr("ไม่พบคู่ที่รองรับ","No supported pair") : tr("พบหลายคู่ กรุณาเลือกไฟล์","Multiple pairs; choose file")}
+    }
+    func availableMaps(_ p:AFRProfile)->[AFRProfile.FileMap] { (p.fileMaps ?? []).filter{$0.kind == (mapTab==3 ? "fuel":"ignition")} }
+    func table(_ p:AFRProfile)->some View {
+        GeometryReader { geo in
+            let scale=fit ? min(geo.size.width/(84+96*Double(p.tps.count)),geo.size.height/(32+64*Double(p.rpm.count))) : zoom
+            let w=96*scale,h=64*scale,left=84*scale,top=32*scale
+            let maxX=max(0,left+w*Double(p.tps.count)-geo.size.width),maxY=max(0,top+h*Double(p.rpm.count)-geo.size.height)
+            let ox=min(max(0,offset.width),maxX),oy=min(max(0,offset.height),maxY)
+            Canvas { ctx,size in
+                func rect(_ x:Double,_ y:Double,_ w:Double,_ h:Double,_ color:Color) {ctx.fill(Path(CGRect(x:x,y:y,width:w,height:h)),with:.color(color))}
+                func text(_ str:String,_ x:Double,_ y:Double,_ font:Double,_ color:Color) {ctx.draw(Text(str).font(.system(size:max(4,font*scale),weight:.medium)).foregroundColor(color),at:CGPoint(x:x,y:y))}
+                let active=seat.state=="live" ? seat.values["rpm"].flatMap{r in seat.values["tps_pct"].flatMap{p.bin(r,$0)}} : nil
+                let maps=availableMaps(p)
+                for r in p.rpm.indices {let y=top+Double(r)*h-oy;if y+h<=top || y>=size.height{continue}
+                    for c in p.tps.indices {let x=left+Double(c)*w-ox;if x+w<=left || x>=size.width{continue};let k=r*p.tps.count+c;let cell=seat.phaseCell(k,phaseFilter);let corr=seat.correction(k)
+                        var value=number(cell.mean),hint=afrHint(seat.phaseCell(k,1),seat.afrTargets[k],thai)
+                        if mapTab==1 {value=number(seat.afrTargets[k]);hint=tr("เป้าหมาย","Target")}
+                        if mapTab==2 {value=corr.map{String(format:"%+.2f%%",$0)} ?? "--";hint=tr("ทฤษฎี","Theoretical")}
+                        if mapTab>=3 {value=maps.indices.contains(mapChoice) && maps[mapChoice].values.indices.contains(k) ? String(format:mapTab==3 ? "%.3f":"%.2f",maps[mapChoice].values[k]) : "--";hint=""}
+                        var color=Color.gray;if let v=corr {color=v>0 ? .orange:v<0 ? .cyan:.green};if mapTab>=3 || mapTab==1 {color=accent}
+                        rect(x+scale,y+scale,w-2*scale,h-2*scale,active==k || selectedKey==k ? accent.opacity(0.35):Color(red:0.09,green:0.14,blue:0.20))
+                        text(value,x+w/2,y+h*0.27,17,.white);if scale>=0.45 {text(hint,x+w/2,y+h*0.56,9,color);if mapTab==0 {text(String(cell.count),x+w/2,y+h*0.82,10,.gray)}}
+                    }
+                }
+                rect(0,0,size.width,top,Color(red:0.12,green:0.19,blue:0.27));rect(0,0,left,size.height,Color(red:0.12,green:0.19,blue:0.27))
+                for r in p.rpm.indices {let y=top+Double(r)*h-oy+h/2;if y>=top && y<size.height {text(p.rpmLabel(r),left/2,y,12,accent)}}
+                for c in p.tps.indices {let x=left+Double(c)*w-ox+w/2;if x>=left && x<size.width {text(p.tpsLabel(c),x,top/2,12,accent)}}
+                rect(0,0,left,top,Color(red:0.12,green:0.19,blue:0.27));text("RPM/TPS",left/2,top/2,11,accent)
+            }.contentShape(Rectangle()).clipped().highPriorityGesture(DragGesture(minimumDistance:0).onChanged { v in
+                if mode==0 { if dragStart==nil {dragStart=CGSize(width:ox,height:oy)};if let base=dragStart {offset=CGSize(width:min(max(0,base.width-v.translation.width),maxX),height:min(max(0,base.height-v.translation.height),maxY))} }
+            }.onEnded { v in
+                defer {dragStart=nil};guard mode==2,scale>=0.5,abs(v.translation.width)<8,abs(v.translation.height)<8,v.location.x>=left,v.location.y>=top else{return};let r=Int((v.location.y-top+oy)/h),c=Int((v.location.x-left+ox)/w);if p.rpm.indices.contains(r)&&p.tps.indices.contains(c){choose(r*p.tps.count+c)}
+            })
+        }.frame(height:300).overlay(Rectangle().stroke(accent.opacity(0.5)))
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(tr("วิเคราะห์ AFR • Smart Tuning Advisor","AFR analysis • Smart Tuning Advisor")).font(.headline).foregroundColor(accent)
             Text(tr("แตะช่องเพื่อตั้งเป้าหมายและดูคำแนะนำ • AFR/TPS ประมาณ • อย่างน้อย 10 เฟรม • แถบเปรียบเทียบ ±0.2 ไม่ใช่ความแม่นยำ","Tap a cell for target and advice • AFR/TPS estimated • minimum 10 frames • ±0.2 comparison band, not accuracy")).font(.caption)
             Text(seat.label(thai)).foregroundColor(.secondary)
+            HStack {TextField(tr("รหัส ECU จากฉลาก (ยังอ่านอัตโนมัติไม่ได้)","ECU label ID (auto read unavailable)"),text:$code).textFieldStyle(.roundedBorder);Button(tr("จับคู่","Match")){matchCode()};Button(tr("ทั้งหมด","All")){matchedOnly=false;matchMessage=""}}
+            Text(matchMessage).font(.caption)
             Menu {
-                ForEach(profiles) { p in Button { seat.setAFRProfile(p);selectedKey=nil;targetInput="";targetError=false } label: { Text(p.ecuCode+" • "+p.xdfName+" • "+p.binName) } }
+                ForEach(matchedOnly ? profiles.filter{$0.ecuCode.uppercased()==code.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()} : profiles) { p in Button { selectProfile(p) } label: { Text(p.ecuCode+" • "+p.xdfName+" • "+p.binName) } }
             } label: { Label(tr("เลือกคู่ไฟล์รถ","Select vehicle file pair"),systemImage:"folder").font(.headline) }
             if let p=seat.afrProfile {
                 Text(p.name+" • "+p.ecuCode).font(.headline).foregroundColor(accent)
@@ -1242,12 +1321,17 @@ private struct AFRLabView: View {
                     ForEach(p.limits.indices,id:\.self) { i in Text(p.limits[i].name+": "+p.limits[i].values.map{String(format:"%.0f",$0)}.joined(separator:" / ")+" RPM").font(.caption) }
                 }
                 Text(tr("อ้างอิงไฟล์ในคลัง ไม่ใช่ไฟล์ที่อ่านจาก ECU สด • ลงช่องจุดที่ใกล้ที่สุด เฉพาะในขอบเขตแกน • เปลี่ยนคู่ไฟล์จะล้างตารางเดิม","Catalog reference, not live ECU readback • Nearest point within axes only • Changing pair resets table")).font(.caption).foregroundColor(.secondary)
-                ScrollView(.horizontal) { LazyVStack(alignment:.leading,spacing:3) {
-                    HStack(spacing:3) { Text("RPM / TPS").frame(width:84);ForEach(p.tps.indices,id:\.self){i in Text(p.tpsLabel(i)).frame(width:96)} }.font(.caption.bold()).foregroundColor(accent)
-                    ForEach(p.rpm.indices,id:\.self){r in HStack(spacing:3) { Text(p.rpmLabel(r)).font(.caption.bold()).frame(width:84);ForEach(p.tps.indices,id:\.self){c in cellView(r*p.tps.count+c) } } }
-                } }
+                Picker(tr("ตาราง","Table"),selection:$mapTab) {Text("AFR").tag(0);Text(tr("AFR เป้าหมาย","Target AFR")).tag(1);Text(tr("น้ำมัน %","Fuel correction")).tag(2);Text(tr("ตารางน้ำมัน","Fuel Map")).tag(3);Text(tr("ตารางไฟ","Ignition Map")).tag(4)}.pickerStyle(.menu).onChange(of:mapTab){_ in mapChoice=0}
+                if mapTab>=3 {let maps=availableMaps(p);if maps.isEmpty {Text(tr("ไม่มีตารางที่อ่านได้","No supported map")).foregroundColor(.yellow)} else {Picker(tr("เลือกตารางในไฟล์","Select file map"),selection:$mapChoice){ForEach(maps.indices,id:\.self){i in Text(maps[i].name+" • "+maps[i].formula).tag(i)}};Text(tr("ค่าตามสูตร XDF • หน่วย/เงื่อนไขจริงยังไม่ยืนยัน","XDF-scaled values • actual units/conditions unverified")).font(.caption)}}
+                Text(tr("เป้าหมายกรอกเอง • % น้ำมันใช้เฉพาะช่วงนิ่ง ≥10 เฟรม, SD ≤0.5 • ยืนยันด้วย Wideband ก่อนจูน","User-entered targets • fuel % uses steady ≥10 frames, SD ≤0.5 • verify with wideband before tuning")).font(.caption)
+                Picker(tr("ช่วงการทำงาน","Phase"),selection:$phaseFilter){Text(tr("ทั้งหมด","All")).tag(0);Text(tr("นิ่ง","Steady")).tag(1);Text(tr("เปิดคันเร่ง","Opening")).tag(2);Text(tr("ถอนคันเร่ง","Closing")).tag(3);Text(tr("ไม่แน่ชัด","Uncertain")).tag(4)}.pickerStyle(.menu)
+                Picker(tr("โหมด","Mode"),selection:$mode){Text(tr("เลื่อน","Pan")).tag(0);Text(tr("ซูม","Zoom")).tag(1);Text(tr("เลือกช่อง","Select")).tag(2)}.pickerStyle(.segmented)
+                HStack {Button(tr("พอดีจอ","Fit")){fit=true;offset = .zero};Button("100%"){fit=false;zoom=1;offset = .zero};if mode==1 {Slider(value:$zoom,in:0.5...2,step:0.05).onChange(of:zoom){_ in fit=false};Text(fit ? tr("พอดีจอ","Fit") : "\(Int(zoom*100))%")}}
+                Text(tr("สีส้ม = เพิ่มทางทฤษฎี • ฟ้า = ลด • เทา = ข้อมูลไม่พอ • พอดีจออาจต่ำกว่า 50% (ซูมก่อนเลือกช่อง)","Orange = theoretical increase • cyan = decrease • gray = insufficient • Fit may be below 50% (zoom before selecting)")).font(.caption)
+                table(p)
+
             } else { Text(tr("เลือกคู่ BIN/XDF ที่รองรับก่อนเก็บ AFR ลงตาราง","Select a supported BIN/XDF pair before collecting table data")).foregroundColor(.yellow) }
-            if let key=selectedKey { detail(key) }
+            if let key=selectedKey,let p=seat.afrProfile,key>=0,key<p.rpm.count*p.tps.count { detail(key) }
             AFRGraphView(seat:seat,thai:thai,accent:accent)
             Text(tr("เปรียบเทียบกับ Wideband ภายนอก","External wideband comparison")).font(.headline).foregroundColor(accent)
             Text(tr("กรอกค่าอ้างอิงจากเครื่องมือภายนอกที่ใช้สเกล AFR เดียวกัน เฉพาะช่วงคงที่โดยผู้ช่วย/บนแท่นทดสอบ ห้ามกดมือถือขณะขับ • ไม่ซิงก์เวลาอัตโนมัติ","Enter external reference on the same AFR scale at steady state with an assistant/on a test bench. Never operate while riding. Not time-synchronized.")).font(.caption)
@@ -1259,5 +1343,29 @@ private struct AFRLabView: View {
             Text(tr("ส่งออก CSV จากเมนูบันทึกในโทรศัพท์ • ผลเปรียบเทียบยังไม่ใช่การรับรอง ±0.2","Export CSV in phone recordings • Comparison does not certify ±0.2")).font(.caption)
             Button(tr("ล้างตารางและเริ่มชุดทดสอบใหม่","Reset table and start new test")){reset=true}.buttonStyle(.bordered)
         }.onAppear { if let u=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json"),let data=try? Data(contentsOf:u),let models=try? JSONDecoder().decode([ECUModelInfo].self,from:data) { profiles=models.flatMap{$0.afrProfiles ?? []} } }.tint(accent).alert(tr("เริ่มชุดใหม่? ไฟล์ CSV เดิมยังอยู่","Start new test? Existing CSV remains"),isPresented:$reset){Button(tr("เริ่มใหม่","Reset"),role:.destructive){seat.clearAFR();selectedKey=nil;targetInput="";targetError=false};Button(tr("ยกเลิก","Cancel"),role:.cancel){}}
+    }
+}
+
+
+// Shared HTTPS Update Center, opened in the system browser for file selection and GitHub login.
+private struct PhiLinUpdateCenter: View {
+    let thai: Bool
+    let accent: Color
+    @AppStorage("philinUpdateURL") private var server = ""
+    @Environment(\.openURL) private var openURL
+    func tr(_ th:String,_ en:String)->String { thai ? th : en }
+    private var address: URL? {
+        guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en")]
+        return c.url
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Label(tr("ศูนย์อัปเดต","Update Center"),systemImage:"arrow.up.circle").font(.title2.bold()).foregroundColor(accent)
+            Text(tr("กรอก URL ของ Render ครั้งแรก แล้วเปิดศูนย์อัปเดตเพื่อเลือก ZIP และติดตาม Build","Enter your Render URL once. Open Update Center to choose a ZIP and track builds."))
+            TextField("https://…",text:$server).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button { if let u=address { openURL(u) } } label: { Label(tr("เปิดศูนย์อัปเดต","Open Update Center"),systemImage:"arrow.up.right.square").frame(maxWidth:.infinity).padding(8) }.buttonStyle(.bordered).tint(accent).disabled(address == nil)
+            Text(tr("เปิดผ่านเบราว์เซอร์ • IPA ยังต้องเซ็นและติดตั้งด้วยวิธีเดิม • ไม่มี TestFlight แบบเสียเงิน","Opens in browser • IPA still requires signing and installation • No paid TestFlight" )).font(.caption).foregroundColor(.secondary)
+        }.padding(12).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
     }
 }

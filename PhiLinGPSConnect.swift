@@ -121,7 +121,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.9", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.10", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -233,9 +233,18 @@ struct AFRCell {
     var mean: Double? { count > 0 ? sum/Double(count) : nil }
 }
 // Advisory is a comparison only, never an ECU command or a validated fuel correction.
-private func afrBin(_ rpm: Double, _ tps: Double) -> Int? {
-    guard rpm.isFinite, tps.isFinite, rpm>=0, tps>=0, tps<=100 else { return nil }
-    return Int(min(11,floor(rpm/1000)))*10+Int(min(9,floor(tps/10)))
+struct AFRProfile: Codable, Identifiable {
+    struct Limit: Codable, Identifiable { let name: String; let values: [Double]; var id: String { name } }
+    let id: String, name: String, ecuCode: String, binName: String, xdfName: String, binSHA: String, xdfSHA: String, mapName: String
+    let rpm: [Double], tps: [Double], limits: [Limit]
+    func bin(_ r: Double, _ t: Double) -> Int? {
+        guard r.isFinite, t.isFinite, let lo=rpm.first, let hi=rpm.last, let tl=tps.first, let th=tps.last, r>=lo, r<=hi, t>=tl, t<=th else { return nil }
+        guard let row=rpm.indices.min(by:{abs(rpm[$0]-r)<abs(rpm[$1]-r)}),let col=tps.indices.min(by:{abs(tps[$0]-t)<abs(tps[$1]-t)}) else{return nil}
+        return row*tps.count+col
+    }
+    func rpmLabel(_ r:Int)->String { String(format:"%.0f",rpm[r]) }
+    func tpsLabel(_ c:Int)->String { String(format:"%.1f%%",tps[c]) }
+    func label(_ k:Int)->String { rpmLabel(k/tps.count)+" RPM | TPS "+tpsLabel(k%tps.count) }
 }
 private func afrHint(_ c: AFRCell, _ target: Double?, _ thai: Bool) -> String {
     if c.count == 0 { return thai ? "รอข้อมูล" : "No data" }
@@ -254,6 +263,8 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var devices: [CBPeripheral] = []
     @Published var version = "--"
     @Published var samples: [Double] = []
+    @Published var afrProfile: AFRProfile?
+    func setAFRProfile(_ p: AFRProfile) { if afrProfile?.id != p.id { afrProfile=p;clearAFR() } }
     @Published var afrSamples: [Double?] = []
     @Published var afrCells: [Int: AFRCell] = [:]
     @Published var afrTargets: [Int: Double] = [:]
@@ -268,12 +279,12 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         do {
             if compareURL == nil || !FileManager.default.fileExists(atPath:compareURL?.path ?? "") { let url=try runFolder().appendingPathComponent("afr_compare_"+UUID().uuidString+".csv");try Data("unix_ms,rpm,tps_pct,estimated_afr,reference_afr,error_est_minus_ref\n".utf8).write(to:url,options:.atomic);compareURL=url }
             guard let url=compareURL else{return};let h=try FileHandle(forWritingTo:url);defer{try? h.close()};try h.seekToEnd();let err=est-ref
-            try h.write(contentsOf:Data("\(Int64(Date().timeIntervalSince1970*1000)),\(rpm),\(tps),\(est),\(ref),\(err)\n".utf8));comparison.append(err);if let key=afrBin(rpm,tps) { var cell=afrCells[key] ?? AFRCell();cell.referenceCount+=1;cell.referenceSum+=ref;afrCells[key]=cell };lastComparedSample=lastSample;loadRuns();compareMessage=thai ? "บันทึกคู่เปรียบเทียบแล้ว" : "Comparison pair saved"
+            try h.write(contentsOf:Data("\(Int64(Date().timeIntervalSince1970*1000)),\(rpm),\(tps),\(est),\(ref),\(err)\n".utf8));comparison.append(err);if let key=afrProfile?.bin(rpm,tps) { var cell=afrCells[key] ?? AFRCell();cell.referenceCount+=1;cell.referenceSum+=ref;afrCells[key]=cell };lastComparedSample=lastSample;loadRuns();compareMessage=thai ? "บันทึกคู่เปรียบเทียบแล้ว" : "Comparison pair saved"
         } catch { compareMessage=thai ? "บันทึกไม่สำเร็จ" : "Save failed" }
     }
     private func sampleAFR(_ x:[String:Double]) {
         afrSamples.append(x["afr"]);if afrSamples.count>120{afrSamples.removeFirst()}
-        guard let a=x["afr"],a.isFinite,let rpm=x["rpm"],let tps=x["tps_pct"],let key=afrBin(rpm,tps) else{return}
+        guard let a=x["afr"],a.isFinite,let rpm=x["rpm"],let tps=x["tps_pct"],let key=afrProfile?.bin(rpm,tps) else{return}
         var cell=afrCells[key] ?? AFRCell()
         if cell.count<1000000 {
             cell.count+=1;cell.sum+=a
@@ -416,7 +427,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 } else { ScrollView {
                     VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.9").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.10").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -453,7 +464,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.9").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.10").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -478,7 +489,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if (page == 7 && direct) || page == 14 { PhoneRunsView(seat:seat,thai:thai,accent:accent) }
                         if page == 13 { SeatUpdateHelp(thai:thai,accent:accent,version:seat.version) }
-                        if page == 9 || page == 10 { ECULibraryView(thai: thai, theme: appTheme) }
+                        if page == 9 || page == 10 { ECULibraryView(thai: thai, theme: appTheme, onProfile: { p in seat.setAFRProfile(p); page=11 }) }
                         if page == 5 && direct {
                             Text(seat.label(thai)).foregroundColor(accent)
                             Text(tr("ค่าทดลอง • AFR* ไม่ใช่ค่าที่วัดจริง","Experimental • AFR* is not measured")).font(.caption)
@@ -1034,10 +1045,12 @@ private struct ECUModelInfo: Codable, Identifiable {
     let id: String, name: String, family: String, ecuCode: String
     let hasBin: Bool, hasXdf: Bool
     let files: [ECUFileInfo]
+    let afrProfiles: [AFRProfile]?
 }
 private struct ECULibraryView: View {
     let thai: Bool
     let theme: String
+    let onProfile: (AFRProfile)->Void
     @State private var models: [ECUModelInfo] = []
     @State private var query = ""
     @State private var exactCode = ""
@@ -1055,7 +1068,7 @@ private struct ECULibraryView: View {
     @State private var loadFailed = false
     var accent: Color { phiTheme(theme).primary }
     var accent2: Color { phiTheme(theme).secondary }
-    init(thai: Bool, theme: String) { self.thai = thai; self.theme = theme }
+    init(thai: Bool, theme: String, onProfile: @escaping (AFRProfile)->Void) { self.thai = thai; self.theme = theme; self.onProfile=onProfile }
     func tr(_ th: String,_ en: String) -> String { thai ? th : en }
     var favoriteSet: Set<String> { Set(favorites.split(separator: "|").map(String.init)) }
     var visible: [ECUModelInfo] { models.filter { m in
@@ -1095,7 +1108,7 @@ private struct ECULibraryView: View {
             } }
         }.onAppear { if models.isEmpty { do { guard let url = Bundle.main.url(forResource:"ecu_catalog",withExtension:"json") else { throw URLError(.fileDoesNotExist) }; models = try JSONDecoder().decode([ECUModelInfo].self,from:Data(contentsOf:url)) } catch { loadFailed = true } } }
         .sheet(isPresented:$configure) { NavigationStack { Form { TextField("HTTPS API URL",text:$apiBase).textInputAutocapitalization(.never).autocorrectionDisabled(); SecureField(tr("รหัส API (ใช้ในรอบนี้)","API key (this session)"),text:$apiKey); Text(tr("ใช้ URL ของ Render และ PHILIN_API_KEY ของคุณ ไม่ต้องใส่ GitHub Token","Use your Render URL and PHILIN_API_KEY, not your GitHub token.")) }.navigationTitle(tr("ตั้งค่า Cloud","Cloud settings")).toolbar { ToolbarItem(placement:.confirmationAction) { Button(tr("เสร็จ","Done")) { configure = false } } } } }
-        .sheet(item:$selected) { m in NavigationStack { List { Section { Text(m.name); Text(m.ecuCode); Text(tr("ยังไม่ยืนยันความเข้ากันได้กับ ECU จริง • ห้ามแฟลช","ECU compatibility not verified • Do not flash")).foregroundColor(.orange) }; Section(tr("ไฟล์ในฐานข้อมูล","Catalog files")) { ForEach(m.files) { f in VStack(alignment:.leading,spacing:6) { Text(f.name).font(.subheadline); Text("\(f.kind.uppercased()) • \(f.size) B").font(.caption); Button(tr("ดาวน์โหลดไฟล์","Download file")) { Task { await download(f) } }.disabled(busy) } } }; if !message.isEmpty { Text(message) }; if busy { ProgressView() } }.navigationTitle(m.id).toolbar { ToolbarItem(placement:.confirmationAction) { Button(tr("ปิด","Close")) { selected = nil }.disabled(busy) } }.tint(accent).interactiveDismissDisabled(busy) } }
+        .sheet(item:$selected) { m in NavigationStack { List { Section { Text(m.name); Text(m.ecuCode); Text(tr("ยังไม่ยืนยันความเข้ากันได้กับ ECU จริง • ห้ามแฟลช","ECU compatibility not verified • Do not flash")).foregroundColor(.orange) }; Section(tr("ใช้แกนตารางจาก BIN/XDF","Use BIN/XDF table axes")) { if (m.afrProfiles ?? []).isEmpty { Text(tr("ยังไม่รองรับการอ่านแกนคู่นี้","Axes not supported for this pair")) }; ForEach(m.afrProfiles ?? []) { p in Button { selected=nil;onProfile(p) } label: { VStack(alignment:.leading) { Text(tr("ใช้ตาราง AFR","Use AFR table")+" • \(p.rpm.count) × \(p.tps.count)"); Text(p.binName+" / "+p.xdfName).font(.caption);Text(p.mapName).font(.caption2) } }.disabled(busy) } }; Section(tr("ไฟล์ในฐานข้อมูล","Catalog files")) { ForEach(m.files) { f in VStack(alignment:.leading,spacing:6) { Text(f.name).font(.subheadline); Text("\(f.kind.uppercased()) • \(f.size) B").font(.caption); Button(tr("ดาวน์โหลดไฟล์","Download file")) { Task { await download(f) } }.disabled(busy) } } }; if !message.isEmpty { Text(message) }; if busy { ProgressView() } }.navigationTitle(m.id).toolbar { ToolbarItem(placement:.confirmationAction) { Button(tr("ปิด","Close")) { selected = nil }.disabled(busy) } }.tint(accent).interactiveDismissDisabled(busy) } }
     }
     func stat(_ label:String,_ count:Int) -> some View { VStack { Text("\(count)").font(.title2.bold()).foregroundColor(accent); Text(label).font(.caption) }.frame(maxWidth:.infinity).padding(8).background(Color.white.opacity(0.06)).cornerRadius(10) }
     func fileBadge(_ label:String,_ exists:Bool) -> some View { Label(label,systemImage:exists ? "checkmark.circle" : "minus.circle").font(.caption).foregroundColor(exists ? .green : .secondary) }
@@ -1168,6 +1181,7 @@ private struct AFRLabView: View {
     @ObservedObject var seat: SeatDirect
     let thai: Bool; let accent: Color
     @State private var reference=""
+    @State private var profiles:[AFRProfile]=[]
     @State private var reset=false
     func tr(_ th:String,_ en:String)->String{thai ? th:en}
     @State private var selectedKey: Int? = nil
@@ -1175,7 +1189,7 @@ private struct AFRLabView: View {
     @State private var targetError = false
     @FocusState private var targetFocused: Bool
     func number(_ v: Double?) -> String { v.map { String(format:"%.2f",$0) } ?? "--" }
-    func binLabel(_ key:Int) -> String { let r=key/10,c=key%10;return (r==11 ? "11000+" : "\(r*1000)–\(r*1000+999)")+" RPM | TPS "+(c==9 ? "90–100%" : "\(c*10)–<\((c+1)*10)%") }
+    func binLabel(_ key:Int) -> String { seat.afrProfile?.label(key) ?? "--" }
     func choose(_ key:Int) { selectedKey=key;targetInput=seat.afrTargets[key].map{String(format:"%.2f",$0)} ?? "";targetError=false }
     func saveTarget(_ key:Int) {
         let raw=targetInput.trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:",",with:".")
@@ -1184,12 +1198,13 @@ private struct AFRLabView: View {
     }
     func cellView(_ key:Int)->some View {
         let c=seat.afrCells[key] ?? AFRCell()
+        let active = seat.state == "live" && seat.values["rpm"].flatMap { rpm in seat.values["tps_pct"].flatMap { seat.afrProfile?.bin(rpm,$0) } } == key
         return Button { choose(key) } label: {
             VStack(spacing:3) {
                 Text(number(c.mean)).font(.system(size:19,weight:.bold,design:.rounded)).monospacedDigit().foregroundColor(.white)
                 Text(afrHint(c,seat.afrTargets[key],thai)).font(.caption2).foregroundColor(.yellow).lineLimit(2).multilineTextAlignment(.center)
                 Text(tr("\(c.count) เฟรม","\(c.count) frames")).font(.caption2).foregroundColor(.secondary)
-            }.frame(width:112,height:65).background(Color.white.opacity(0.055)).overlay(RoundedRectangle(cornerRadius:6).stroke(accent.opacity(selectedKey==key ? 1:0.35),lineWidth:selectedKey==key ? 2:1))
+            }.frame(width:96,height:58).background(active ? accent.opacity(0.20) : Color.white.opacity(0.055)).overlay(RoundedRectangle(cornerRadius:6).stroke(accent.opacity((active || selectedKey==key) ? 1:0.35),lineWidth:(active || selectedKey==key) ? 2:1))
         }.buttonStyle(.plain)
     }
     @ViewBuilder func detail(_ key:Int)->some View {
@@ -1215,10 +1230,23 @@ private struct AFRLabView: View {
             Text(tr("วิเคราะห์ AFR • Smart Tuning Advisor","AFR analysis • Smart Tuning Advisor")).font(.headline).foregroundColor(accent)
             Text(tr("แตะช่องเพื่อตั้งเป้าหมายและดูคำแนะนำ • AFR/TPS ประมาณ • อย่างน้อย 10 เฟรม • แถบเปรียบเทียบ ±0.2 ไม่ใช่ความแม่นยำ","Tap a cell for target and advice • AFR/TPS estimated • minimum 10 frames • ±0.2 comparison band, not accuracy")).font(.caption)
             Text(seat.label(thai)).foregroundColor(.secondary)
-            ScrollView(.horizontal) { Grid(horizontalSpacing:8,verticalSpacing:6) {
-                GridRow { Text("RPM / TPS");ForEach(0..<10){i in Text(i==9 ? "90–100%" : "\(i*10)–<\((i+1)*10)%")} }.font(.caption.bold())
-                ForEach(0..<12){r in GridRow { Text(r==11 ? "11000+" : "\(r*1000)–\(r*1000+999)");ForEach(0..<10){c in cellView(r*10+c) } }.font(.caption) }
-            } }
+            Menu {
+                ForEach(profiles) { p in Button { seat.setAFRProfile(p);selectedKey=nil;targetInput="";targetError=false } label: { Text(p.ecuCode+" • "+p.xdfName+" • "+p.binName) } }
+            } label: { Label(tr("เลือกคู่ไฟล์รถ","Select vehicle file pair"),systemImage:"folder").font(.headline) }
+            if let p=seat.afrProfile {
+                Text(p.name+" • "+p.ecuCode).font(.headline).foregroundColor(accent)
+                Text(p.binName+" / "+p.xdfName+" • "+p.mapName).font(.caption)
+                Text(tr("แกนสูงสุด: ","Axis maximum: ")+p.rpmLabel(p.rpm.count-1)+" RPM • \(p.rpm.count) × \(p.tps.count) = \(p.rpm.count*p.tps.count)").font(.caption)
+                DisclosureGroup(tr("ค่าจำกัดรอบในไฟล์ (ไม่ใช่รอบตัดที่ยืนยัน)","Limiter entries (not verified cutoff)")) {
+                    if p.limits.isEmpty { Text(tr("ไม่พบค่าที่อ่านได้","No supported entries")) }
+                    ForEach(p.limits.indices,id:\.self) { i in Text(p.limits[i].name+": "+p.limits[i].values.map{String(format:"%.0f",$0)}.joined(separator:" / ")+" RPM").font(.caption) }
+                }
+                Text(tr("อ้างอิงไฟล์ในคลัง ไม่ใช่ไฟล์ที่อ่านจาก ECU สด • ลงช่องจุดที่ใกล้ที่สุด เฉพาะในขอบเขตแกน • เปลี่ยนคู่ไฟล์จะล้างตารางเดิม","Catalog reference, not live ECU readback • Nearest point within axes only • Changing pair resets table")).font(.caption).foregroundColor(.secondary)
+                ScrollView(.horizontal) { LazyVStack(alignment:.leading,spacing:3) {
+                    HStack(spacing:3) { Text("RPM / TPS").frame(width:84);ForEach(p.tps.indices,id:\.self){i in Text(p.tpsLabel(i)).frame(width:96)} }.font(.caption.bold()).foregroundColor(accent)
+                    ForEach(p.rpm.indices,id:\.self){r in HStack(spacing:3) { Text(p.rpmLabel(r)).font(.caption.bold()).frame(width:84);ForEach(p.tps.indices,id:\.self){c in cellView(r*p.tps.count+c) } } }
+                } }
+            } else { Text(tr("เลือกคู่ BIN/XDF ที่รองรับก่อนเก็บ AFR ลงตาราง","Select a supported BIN/XDF pair before collecting table data")).foregroundColor(.yellow) }
             if let key=selectedKey { detail(key) }
             AFRGraphView(seat:seat,thai:thai,accent:accent)
             Text(tr("เปรียบเทียบกับ Wideband ภายนอก","External wideband comparison")).font(.headline).foregroundColor(accent)
@@ -1230,6 +1258,6 @@ private struct AFRLabView: View {
             Text(seat.compareMessage).font(.caption)
             Text(tr("ส่งออก CSV จากเมนูบันทึกในโทรศัพท์ • ผลเปรียบเทียบยังไม่ใช่การรับรอง ±0.2","Export CSV in phone recordings • Comparison does not certify ±0.2")).font(.caption)
             Button(tr("ล้างตารางและเริ่มชุดทดสอบใหม่","Reset table and start new test")){reset=true}.buttonStyle(.bordered)
-        }.tint(accent).alert(tr("เริ่มชุดใหม่? ไฟล์ CSV เดิมยังอยู่","Start new test? Existing CSV remains"),isPresented:$reset){Button(tr("เริ่มใหม่","Reset"),role:.destructive){seat.clearAFR();selectedKey=nil;targetInput="";targetError=false};Button(tr("ยกเลิก","Cancel"),role:.cancel){}}
+        }.onAppear { if let u=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json"),let data=try? Data(contentsOf:u),let models=try? JSONDecoder().decode([ECUModelInfo].self,from:data) { profiles=models.flatMap{$0.afrProfiles ?? []} } }.tint(accent).alert(tr("เริ่มชุดใหม่? ไฟล์ CSV เดิมยังอยู่","Start new test? Existing CSV remains"),isPresented:$reset){Button(tr("เริ่มใหม่","Reset"),role:.destructive){seat.clearAFR();selectedKey=nil;targetInput="";targetError=false};Button(tr("ยกเลิก","Cancel"),role:.cancel){}}
     }
 }

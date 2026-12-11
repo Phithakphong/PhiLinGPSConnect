@@ -121,7 +121,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.12", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.13", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -444,7 +444,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 } else { ScrollView {
                     VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.12").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.13").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -482,7 +482,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.12").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.13").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -1351,18 +1351,18 @@ private struct AFRLabView: View {
 private struct PhiLinUpdateCenter: View {
     let thai: Bool
     let accent: Color
-    @AppStorage("philinUpdateURL") private var server = ""
+    @AppStorage("philinUpdateURL") private var server = "https://philin-update-center.onrender.com"
     @Environment(\.openURL) private var openURL
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
-        guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en")]
+        guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.13"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "33")]
         return c.url
     }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Label(tr("ศูนย์อัปเดต","Update Center"),systemImage:"arrow.up.circle").font(.title2.bold()).foregroundColor(accent)
-            Text(tr("กรอก URL ของ Render ครั้งแรก แล้วเปิดศูนย์อัปเดตเพื่อเลือก ZIP และติดตาม Build","Enter your Render URL once. Open Update Center to choose a ZIP and track builds."))
+            Text(tr("เปิดศูนย์อัปเดตเพื่อตรวจเวอร์ชันและรับ IPA โดยตรง หรือเลือก ZIP เพื่อติดตาม Build","Open Update Center to check versions, receive IPA directly, or upload ZIP and track builds."))
             TextField("https://…",text:$server).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
             Button { if let u=address { openURL(u) } } label: { Label(tr("เปิดศูนย์อัปเดต","Open Update Center"),systemImage:"arrow.up.right.square").frame(maxWidth:.infinity).padding(8) }.buttonStyle(.bordered).tint(accent).disabled(address == nil)
             Text(tr("เปิดผ่านเบราว์เซอร์ • IPA ยังต้องเซ็นและติดตั้งด้วยวิธีเดิม • ไม่มี TestFlight แบบเสียเงิน","Opens in browser • IPA still requires signing and installation • No paid TestFlight" )).font(.caption).foregroundColor(.secondary)

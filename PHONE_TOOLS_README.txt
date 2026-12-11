@@ -1,0 +1,5 @@
+PhiLinapp 1.8.6 Phone Tools — testing source
+Phone recording: connect BLE and open Phone recordings; start only when valid ECU frames arrive. Fresh samples only, CSV in app-private storage, export/delete after stop. 100000 samples maximum per run. Keep the app open; disconnect stops recording. Experimental sensor mapping; not a calibrated performance measurement.
+Seat OTA: V2.1+ provides /seat-update; engine off, stable power, hold physical BOOT for 3 seconds during operation, join PhiLin-SEAT-UPDATE Wi-Fi, open updater from app (browser), enter existing OTA credentials and select only seat application BIN. Firmware chip/seat marker check is not a digital signature. The first V2.1 upload requires the existing V2.0 updater or USB. No ECU flashing.
+ECU match: enter full printed ECU label code, unique exact catalog match opens file details; ambiguous or absent matches never auto-select. Live ECU identity read is not implemented because the read-only K-Line identity command/response is unverified. No actual ECU compatibility is certified.
+Swift parsed only; no full Xcode/Android/ESP32 build or hardware test performed.

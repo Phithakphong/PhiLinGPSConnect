@@ -8,6 +8,7 @@ import Network
 import Darwin
 import WebKit
 import CryptoKit
+import CoreBluetooth
 
 final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
@@ -120,7 +121,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.3", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.9", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -155,30 +156,252 @@ class OrientationDelegate: NSObject, UIApplicationDelegate {
         }
     }
 }
+
+private enum PhiTheme: String, CaseIterable, Identifiable {
+    case cyan, purple, green, orange, red, twotone, rainbow
+    var id: String { rawValue }
+    func label(_ thai: Bool) -> String {
+        switch self {
+        case .cyan: return thai ? "ฟ้า" : "Cyan"
+        case .purple: return thai ? "ม่วง" : "Purple"
+        case .green: return thai ? "เขียว" : "Green"
+        case .orange: return thai ? "ส้ม" : "Orange"
+        case .red: return thai ? "แดง" : "Red"
+        case .twotone: return thai ? "สองสี" : "Two tone"
+        case .rainbow: return thai ? "สีรุ้ง" : "Rainbow"
+        }
+    }
+    var primary: Color {
+        switch self {
+        case .cyan: return .cyan
+        case .purple: return Color(red: 0.68, green: 0.36, blue: 1.0)
+        case .green: return Color(red: 0.20, green: 0.83, blue: 0.60)
+        case .orange: return Color(red: 0.98, green: 0.63, blue: 0.18)
+        case .red: return Color(red: 0.95, green: 0.33, blue: 0.33)
+        case .twotone: return Color(red: 0.22, green: 0.84, blue: 0.97)
+        case .rainbow: return Color(red: 0.98, green: 0.32, blue: 0.55)
+        }
+    }
+    var secondary: Color {
+        switch self {
+        case .cyan: return Color(red: 0.22, green: 0.84, blue: 0.97)
+        case .purple: return Color(red: 0.38, green: 0.74, blue: 1.0)
+        case .green: return Color(red: 0.30, green: 0.97, blue: 0.68)
+        case .orange: return Color(red: 1.0, green: 0.80, blue: 0.26)
+        case .red: return Color(red: 1.0, green: 0.67, blue: 0.25)
+        case .twotone: return Color(red: 0.68, green: 0.36, blue: 1.0)
+        case .rainbow: return Color(red: 0.20, green: 0.84, blue: 0.60)
+        }
+    }
+}
+private func phiTheme(_ raw: String) -> PhiTheme { PhiTheme(rawValue: raw) ?? .purple }
+private func vehicleEmoji(_ family: String) -> String {
+    let v = family.lowercased()
+    if v.contains("wave") || v.contains("dream") || v.contains("super cub") || v.contains("ct125") { return "🏍️" }
+    if v.contains("forza") || v.contains("adv") || v.contains("pcx") || v.contains("click") || v.contains("giorno") || v.contains("scoopy") { return "🛵" }
+    return "🏍️"
+}
+private struct VehicleThumb: View {
+    let model: ECUModelInfo
+    let primary: Color
+    let secondary: Color
+    var body: some View {
+        ZStack {
+            LinearGradient(colors:[primary.opacity(0.24), secondary.opacity(0.10)], startPoint:.topLeading, endPoint:.bottomTrailing)
+            RoundedRectangle(cornerRadius: 12).stroke(primary.opacity(0.55), lineWidth: 1)
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle().fill(primary.opacity(0.14))
+                    Text(vehicleEmoji(model.family)).font(.system(size: 34))
+                }.frame(width: 64, height: 64)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.family).font(.caption).foregroundColor(primary)
+                    Text(model.name).font(.subheadline.bold()).foregroundColor(.white).lineLimit(2)
+                    Text(model.id).font(.caption2).foregroundColor(.secondary)
+                }
+                Spacer()
+            }.padding(10)
+        }.frame(height: 88).clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+}
+// Direct read-only BLE link. No ECU writes; the gauge keeps its original notify channel.
+struct AFRCell {
+    var count=0; var sum=0.0
+    var mapCount=0; var mapSum=0.0
+    var injCount=0; var injSum=0.0
+    var referenceCount=0; var referenceSum=0.0
+    var mean: Double? { count > 0 ? sum/Double(count) : nil }
+}
+// Advisory is a comparison only, never an ECU command or a validated fuel correction.
+private func afrBin(_ rpm: Double, _ tps: Double) -> Int? {
+    guard rpm.isFinite, tps.isFinite, rpm>=0, tps>=0, tps<=100 else { return nil }
+    return Int(min(11,floor(rpm/1000)))*10+Int(min(9,floor(tps/10)))
+}
+private func afrHint(_ c: AFRCell, _ target: Double?, _ thai: Bool) -> String {
+    if c.count == 0 { return thai ? "รอข้อมูล" : "No data" }
+    if c.count < 10 { return thai ? "เก็บข้อมูลเพิ่ม" : "More samples" }
+    guard let target=target, let mean=c.mean else { return thai ? "ตั้งเป้าหมาย" : "Set target" }
+    let delta=mean-target
+    if delta > 0.2+1e-9 { return thai ? "ตรวจเพิ่มน้ำมัน?" : "Check richer?" }
+    if delta < -0.2-1e-9 { return thai ? "ตรวจลดน้ำมัน?" : "Check leaner?" }
+    return thai ? "ใกล้เป้าหมาย" : "Near target"
+}
+final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
+    static let service = CBUUID(string:"6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
+    static let snapshot = CBUUID(string:"6E400004-B5A3-F393-E0A9-E50E24DCCA9E")
+    @Published var state = "off"
+    @Published var values: [String:Double] = [:]
+    @Published var devices: [CBPeripheral] = []
+    @Published var version = "--"
+    @Published var samples: [Double] = []
+    @Published var afrSamples: [Double?] = []
+    @Published var afrCells: [Int: AFRCell] = [:]
+    @Published var afrTargets: [Int: Double] = [:]
+    @Published var comparison: [Double] = []
+    @Published var compareMessage = ""
+    private var lastComparedSample = Date.distantPast
+    private var compareURL: URL?
+    func clearAFR() { afrSamples=[]; afrCells=[:]; afrTargets=[:]; comparison=[]; compareURL=nil; lastComparedSample = lastSample; compareMessage="" }
+    func captureReference(_ raw: String, thai: Bool) {
+        guard state == "live", Date().timeIntervalSince(lastSample)<1, let est=values["afr"], let rpm=values["rpm"], let tps=values["tps_pct"], lastComparedSample != lastSample else { compareMessage=thai ? "รอเฟรม AFR ใหม่ที่ใช้ได้" : "Wait for a fresh valid AFR frame"; return }
+        guard let ref=Double(raw.replacingOccurrences(of:",",with:".")), ref.isFinite, (8...25).contains(ref), comparison.count<10000 else { compareMessage=thai ? "กรอก AFR อ้างอิง 8–25 (สูงสุด 10,000 คู่)" : "Enter reference AFR 8–25 (max 10,000 pairs)"; return }
+        do {
+            if compareURL == nil || !FileManager.default.fileExists(atPath:compareURL?.path ?? "") { let url=try runFolder().appendingPathComponent("afr_compare_"+UUID().uuidString+".csv");try Data("unix_ms,rpm,tps_pct,estimated_afr,reference_afr,error_est_minus_ref\n".utf8).write(to:url,options:.atomic);compareURL=url }
+            guard let url=compareURL else{return};let h=try FileHandle(forWritingTo:url);defer{try? h.close()};try h.seekToEnd();let err=est-ref
+            try h.write(contentsOf:Data("\(Int64(Date().timeIntervalSince1970*1000)),\(rpm),\(tps),\(est),\(ref),\(err)\n".utf8));comparison.append(err);if let key=afrBin(rpm,tps) { var cell=afrCells[key] ?? AFRCell();cell.referenceCount+=1;cell.referenceSum+=ref;afrCells[key]=cell };lastComparedSample=lastSample;loadRuns();compareMessage=thai ? "บันทึกคู่เปรียบเทียบแล้ว" : "Comparison pair saved"
+        } catch { compareMessage=thai ? "บันทึกไม่สำเร็จ" : "Save failed" }
+    }
+    private func sampleAFR(_ x:[String:Double]) {
+        afrSamples.append(x["afr"]);if afrSamples.count>120{afrSamples.removeFirst()}
+        guard let a=x["afr"],a.isFinite,let rpm=x["rpm"],let tps=x["tps_pct"],let key=afrBin(rpm,tps) else{return}
+        var cell=afrCells[key] ?? AFRCell()
+        if cell.count<1000000 {
+            cell.count+=1;cell.sum+=a
+            if let map=x["map_kpa"],map.isFinite {cell.mapCount+=1;cell.mapSum+=map}
+            if let inj=x["inj_ms"],inj.isFinite {cell.injCount+=1;cell.injSum+=inj}
+            afrCells[key]=cell
+        }
+    }
+    @Published var runActive = false
+    @Published var runCount = 0
+    @Published var runError = false
+    @Published var runFiles: [URL] = []
+    private var runHandle: FileHandle?
+    private let runKeys = ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr"]
+    private func runFolder() throws -> URL {
+        let folder = try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("PhiLinRuns",isDirectory:true)
+        try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+        return folder
+    }
+    func loadRuns() { runFiles = ((try? FileManager.default.contentsOfDirectory(at:runFolder(),includingPropertiesForKeys:nil)) ?? []).filter{$0.pathExtension=="csv"}.sorted{$0.lastPathComponent>$1.lastPathComponent} }
+    func startRun() {
+        guard state=="live", !runActive else{return}; runError=false;runCount=0
+        do { let url=try runFolder().appendingPathComponent("run_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(6)).csv")
+            try Data(("unix_ms,"+runKeys.joined(separator:",")+"\n").utf8).write(to:url,options:.atomic)
+            runHandle=try FileHandle(forWritingTo:url);try runHandle?.seekToEnd();runActive=true;loadRuns()
+        } catch { runError=true;stopRun() }
+    }
+    func stopRun() { try? runHandle?.close();runHandle=nil;runActive=false;loadRuns() }
+    func appendRun(_ x:[String:Double]) {
+        guard runActive, let h=runHandle else{return}; if runCount>=100000 {stopRun();return}
+        let fields=runKeys.map{key in x[key].map{String($0)} ?? ""}
+        do {try h.write(contentsOf:Data(([String(Int64(Date().timeIntervalSince1970*1000))]+fields).joined(separator:",").appending("\n").utf8));runCount+=1} catch {runError=true;stopRun()}
+    }
+    func deleteRun(_ url:URL){guard !runActive,runFiles.contains(url) else{return};do{try FileManager.default.removeItem(at:url);loadRuns()}catch{runError=true}}
+
+    private var central: CBCentralManager?
+    private var peer: CBPeripheral?
+    private var characteristic: CBCharacteristic?
+    private var timer: Timer?
+    private var lastReply = Date.distantPast
+    private var lastSequence: Int?; private var lastSample = Date.distantPast
+    private var pending = false; private var enabled = false
+    private var retries = 0
+    private var attempt = UUID()
+    func scan() {
+        enabled = true; devices = []; values = [:]; samples = []; clearAFR()
+        if central == nil { central = CBCentralManager(delegate:self, queue:nil) }
+        else if central?.state == .poweredOn { startScan() }
+        else { state = "bluetooth" }
+    }
+    private func startScan() { guard enabled, peer == nil else { return }; state = "scan"; central?.scanForPeripherals(withServices:[Self.service],options:nil) }
+    func choose(_ p: CBPeripheral) { retries=0; connect(p) }
+    private func connect(_ p:CBPeripheral) { central?.stopScan(); devices=[]; peer=p;state="connecting";p.delegate=self;central?.connect(p,options:nil);let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+12){[weak self] in guard let self=self,self.enabled,self.attempt==stamp,self.state=="connecting",self.peer?.identifier==p.identifier else{return};self.central?.cancelPeripheralConnection(p)} }
+    func stop() { afrSamples=[]; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; state="off"; lastSequence=nil }
+    func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        if central.state == .poweredOn { startScan() } else { stopRun();values=[:]; state=enabled ? "bluetooth":"off"; timer?.invalidate(); timer=nil; peer=nil; characteristic=nil; pending=false; lastSequence=nil }
+    }
+    func centralManager(_ central: CBCentralManager,didDiscover peripheral:CBPeripheral,advertisementData:[String:Any],rssi RSSI:NSNumber) {
+        guard enabled, peer == nil, (peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? "").hasPrefix("ADV_SEAT") else { return }
+        if !devices.contains(where:{$0.identifier==peripheral.identifier}) { devices.append(peripheral) }
+    }
+    func centralManager(_ central:CBCentralManager,didConnect peripheral:CBPeripheral) { guard enabled, peer?.identifier==peripheral.identifier else { central.cancelPeripheralConnection(peripheral);return }; peripheral.delegate=self; peripheral.discoverServices([Self.service]) }
+    func centralManager(_ central:CBCentralManager,didFailToConnect peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
+    func centralManager(_ central:CBCentralManager,didDisconnectPeripheral peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
+    private func lost(_ p:CBPeripheral) { afrSamples=[]; guard peer?.identifier==p.identifier else { return }; stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
+    func peripheral(_ peripheral:CBPeripheral,didDiscoverServices error:Error?) { guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let service=peripheral.services?.first(where:{$0.uuid==Self.service}) else { state="unsupported";return }; peripheral.discoverCharacteristics([Self.snapshot],for:service) }
+    func peripheral(_ peripheral:CBPeripheral,didDiscoverCharacteristicsFor service:CBService,error:Error?) {
+        guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let c=service.characteristics?.first(where:{$0.uuid==Self.snapshot && $0.properties.contains(.read)}) else { state="unsupported";return }
+        characteristic=c; retries=0; state="waiting"; lastReply=Date();lastSequence=nil;timer?.invalidate()
+        timer=Timer.scheduledTimer(withTimeInterval:0.4,repeats:true){[weak self] _ in self?.tick()};tick()
+    }
+    private func tick() {
+        guard let p=peer,let c=characteristic else{return}
+        if Date().timeIntervalSince(lastReply)>3 { values=[:];state="waiting";central?.cancelPeripheralConnection(p);return }
+        if Date().timeIntervalSince(lastSample)>2 { afrSamples=[];values=[:];state="waiting" }
+        if !pending { pending=true;p.readValue(for:c) }
+    }
+    func peripheral(_ peripheral:CBPeripheral,didUpdateValueFor characteristic:CBCharacteristic,error:Error?) {
+        guard peer?.identifier==peripheral.identifier,characteristic.uuid==Self.snapshot else{return};pending=false
+        guard error==nil,let d=characteristic.value,d.count==20 else{afrSamples=[];values=[:];state="waiting";return};let a=Array(d);guard a[0]==0xA6 else{afrSamples=[];values=[:];state="unsupported";return}
+        lastReply=Date();let seq=Int(a[18])*256+Int(a[19]);let v=Int(a[16])*256+Int(a[17]);version="\(v/100).\(v%100)"
+        guard a[1]&1 != 0 else{afrSamples=[];values=[:];state="waiting";lastSequence=nil;return}
+        let newSample = lastSequence != seq
+        if newSample { lastSequence=seq;lastSample=Date();samples.append(Double(Int(a[2])*256+Int(a[3])));if samples.count>120{samples.removeFirst()} }
+        guard Date().timeIntervalSince(lastSample)<2 else{values=[:];state="waiting";return}
+        let rpm=Double(Int(a[2])*256+Int(a[3])),inj=Double(Int(a[10])*256+Int(a[11]))
+        var x:[String:Double]=["valid":1,"raw_calibration":1,"rpm":rpm,"speed_kmh":Double(a[4]),"tps_pct":min(100,(Double(a[5])*100/155).rounded()),"isc":Double(a[13])]
+        if a[6]<=125{x["map_kpa"]=Double(a[6])};x["coolant_c"]=Double(a[7])-40;x["lat_c"]=Double(a[8])-40
+        if a[9]>=60 && a[9]<=180{x["charging_v"]=Double(a[9])/10}
+        if rpm>0{x["inj_ms"]=inj/250;if a[1]&2 != 0{x["trim"]=(Double(a[15])/128-1)*100;if a[14]<=51{x["o2_v"]=Double(a[14])*2.5/128}}}
+        if a[1]&4 != 0 && rpm>0 && inj>0 && a[14]<=51{x["afr"]=20-Double(a[14])*0.17857}
+        values=x;state="live";if newSample { sampleAFR(x); appendRun(x) }
+    }
+    func label(_ thai:Bool)->String { switch state { case "scan":return thai ? "เลือกกล่องใต้เบาะ":"Select seat module";case "connecting":return thai ? "กำลังเชื่อมต่อ":"Connecting";case "live":return thai ? "BLE • ECU เชื่อมต่อ":"BLE • ECU live";case "waiting":return thai ? "BLE • รอข้อมูล ECU":"BLE • Waiting ECU";case "unsupported":return thai ? "ต้องอัปเดตกล่อง V2.0":"Seat V2.0 required";case "bluetooth":return thai ? "เปิด Bluetooth และอนุญาตสิทธิ์":"Enable Bluetooth and permission";default:return thai ? "ยังไม่เชื่อมต่อ":"Disconnected"} }
+}
 @main struct PhiLinGPSConnectApp: App {
     @UIApplicationDelegateAdaptor(OrientationDelegate.self) var orientationDelegate
     @State private var dash = 0
     @State private var live: [String: Double] = [:]
     @StateObject private var gps = GPSLink()
+    @StateObject private var seat = SeatDirect()
+    @State private var direct = false
     @StateObject private var nav = NavLink()
     @AppStorage("thai") private var thai = true
+    @AppStorage("appTheme") private var appTheme = "purple"
     @State private var page = 0
     func tr(_ th: String, _ en: String) -> String { thai ? th : en }
+    private var theme: PhiTheme { phiTheme(appTheme) }
+    var accent: Color { theme.primary }
+    var accent2: Color { theme.secondary }
     func value(_ v: Double?, _ unit: String, _ digits: Int = 1) -> String {
         guard let v = v, v.isFinite else { return "--" }
         return String(format: "%.*f", digits, v) + unit
     }
     func tile(_ name: String, _ val: String) -> some View {
-        VStack(spacing: 8) { Text(name).font(.caption).foregroundColor(.cyan); Text(val).font(.headline).monospacedDigit() }
-            .frame(maxWidth: .infinity, minHeight: 76).background(Color.white.opacity(0.07)).cornerRadius(12)
+        VStack(spacing: 8) { Text(name).font(.caption).foregroundColor(accent); Text(val).font(.headline).monospacedDigit() }
+            .frame(maxWidth: .infinity, minHeight: 76)
+            .background(Color.white.opacity(0.07))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(accent.opacity(0.45), lineWidth: 1))
+            .cornerRadius(12)
     }
     func menuCard(_ target: Int, _ name: String, _ detail: String, _ symbol: String, _ color: Color) -> some View {
         Button { page = target } label: {
-            HStack(spacing: 6) {
-                Image(systemName: symbol).font(.title2).foregroundColor(color).frame(width:32,height:38).background(color.opacity(0.16)).cornerRadius(12)
-                VStack(alignment:.leading,spacing:5) { Text(name).font(.subheadline).foregroundColor(.white); Text(detail).font(.caption).foregroundColor(.secondary) }
-                Spacer(); Image(systemName:"chevron.right").foregroundColor(.secondary)
-            }.padding(8).frame(minHeight:64).background(Color.white.opacity(0.07)).cornerRadius(16)
+            HStack(spacing: 8) {
+                Image(systemName: symbol).font(.title2).foregroundColor(accent).frame(width:32,height:38).background(accent.opacity(0.16)).cornerRadius(12)
+                VStack(alignment:.leading,spacing:5) { Text(name).font(.subheadline).foregroundColor(.white); if !detail.isEmpty { Text(detail).font(.caption).foregroundColor(.secondary) } }
+                Spacer(); Image(systemName:"chevron.right").foregroundColor(accent.opacity(0.75))
+            }.padding(8).frame(minHeight:64).background(Color.white.opacity(0.07)).overlay(RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.35), lineWidth: 1)).cornerRadius(16)
         }.buttonStyle(.plain)
     }
     var body: some Scene {
@@ -189,14 +412,40 @@ class OrientationDelegate: NSObject, UIApplicationDelegate {
                 let status = gps.status == "connected" && l == nil ? "waiting" : gps.status
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 Group { if page == 12 {
-                    NativeDash(index: dash, data: live, thai: thai).overlay(alignment: .topLeading) { Button { page = 4 } label: { Image(systemName: "chevron.left").padding(12) } }.onLongPressGesture { page = 4 }
+                    NativeDash(index: dash, data: direct ? seat.values : live, thai: thai).overlay(alignment: .topLeading) { Button { page = 4 } label: { Image(systemName: "chevron.left").padding(12) } }.onLongPressGesture { page = 4 }
                 } else { ScrollView {
                     VStack(spacing: 16) {
-                        HStack { Text("PhiLinapp 1.8.3").font(.title2.bold()).foregroundColor(.cyan); Spacer(); Button("TH/EN") { thai.toggle() } }
+                        HStack(spacing: 10) {
+                            Text("PhiLinapp 1.8.9").font(.title2.bold()).foregroundColor(accent)
+                            Spacer()
+                            Menu {
+                                ForEach(PhiTheme.allCases) { option in
+                                    Button(option.label(thai)) { appTheme = option.rawValue }
+                                }
+                            } label: {
+                                Label(theme.label(thai), systemImage: "paintpalette.fill")
+                                    .padding(.horizontal, 10).padding(.vertical, 8)
+                                    .background(accent.opacity(0.16))
+                                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(accent.opacity(0.45), lineWidth: 1))
+                                    .cornerRadius(10)
+                            }
+                            Button("TH/EN") { thai.toggle() }
+                                .padding(.horizontal, 10).padding(.vertical, 8)
+                                .background(accent.opacity(0.16))
+                                .overlay(RoundedRectangle(cornerRadius: 10).stroke(accent.opacity(0.45), lineWidth: 1))
+                                .cornerRadius(10)
+                        }
                         if page == 0 {
-                            Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(.cyan).frame(maxWidth:.infinity,alignment:.leading)
+                            VStack(alignment:.leading,spacing:8) {
+                                HStack { Label(seat.label(thai),systemImage:"antenna.radiowaves.left.and.right").foregroundColor(seat.state=="live" ? .green : accent);Spacer();Button(direct ? tr("ตัด BLE","Disconnect BLE") : tr("เชื่อมใต้เบาะ","Connect seat")){if direct {seat.stop();live=[:];direct=false}else{live=[:];direct=true;seat.scan()}} }
+                                ForEach(seat.devices,id:\.identifier) { device in Button { seat.choose(device) } label: { Text((device.name ?? "ADV_SEAT") + " • " + String(device.identifier.uuidString.suffix(6))) } }
+                                if direct { Text("Seat V"+seat.version).font(.caption) }
+                                if seat.runActive { Text(tr("กำลังบันทึก \(seat.runCount) ตัวอย่าง","Recording \(seat.runCount) samples")).foregroundColor(.red) }
+                                HStack { Button { page = 13 } label: { Label(tr("อัปเดตกล่องใต้เบาะ","Seat firmware update"),systemImage:"arrow.down.circle") }; Button { page = 14 } label: { Label(tr("บันทึกในโทรศัพท์","Phone recordings"),systemImage:"folder") } }
+                            }.padding(10).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
+                            Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow) }
-                            Text(tr("จูนและไฟล์","Tuning and files")).foregroundColor(.cyan).frame(maxWidth:.infinity,alignment:.leading)
+                            Text(tr("จูนและไฟล์","Tuning and files")).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("จูนตาราง","Tune tables"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); menuCard(10, tr("คลัง BIN / XDF","BIN / XDF library"), "", "folder", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
                         } else {
@@ -204,37 +453,50 @@ class OrientationDelegate: NSObject, UIApplicationDelegate {
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.3").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.9").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
-                        Text(tr("ความเร็วจีพีเอส", "GPS SPEED")).foregroundColor(.cyan)
+                        Text(tr("ความเร็วจีพีเอส", "GPS SPEED")).foregroundColor(accent)
                         Text(value(speed, "")).font(.system(size: 72, weight: .bold, design: .rounded)).foregroundColor(.green).monospacedDigit()
                         Text("KM/H")
                         HStack { tile(tr("ความแม่นยำ","Accuracy"), value(l?.horizontalAccuracy," m")); tile(tr("ความสูง","Altitude"), value(l.flatMap { $0.verticalAccuracy >= 0 ? $0.altitude : nil }," m")) }
                         HStack { tile(tr("ทิศทาง","Course"), value(l.flatMap { $0.course >= 0 ? $0.course : nil },"°")); tile(tr("ส่งสำเร็จ","Packets sent"), String(gps.count)) }
                         HStack { tile(tr("ละติจูด","Latitude"), value(l?.coordinate.latitude,"",5)); tile(tr("ลองจิจูด","Longitude"), value(l?.coordinate.longitude,"",5)) }
-                        Text(gps.running ? tr("GPS อัตโนมัติ • เปิด","Auto GPS • ON") : tr("GPS อัตโนมัติ • รอ Wi-Fi","Auto GPS • Waiting Wi-Fi")).font(.caption).foregroundColor(.cyan)
+                        Text(gps.running ? tr("GPS อัตโนมัติ • เปิด","Auto GPS • ON") : tr("GPS อัตโนมัติ • รอ Wi-Fi","Auto GPS • Waiting Wi-Fi")).font(.caption).foregroundColor(accent)
                         }
                         if page == 4 {
                             Text(tr("เลือกรูปแบบหน้าปัด","Select dashboard")).font(.headline)
                             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3)) {
                                 ForEach(0..<5) { i in
-                                    Button { dash = i; page = 12 } label: { VStack { NativeDash(index:i, data:live, thai:thai).aspectRatio(1.8, contentMode:.fit); Text(thai ? ["สปอร์ตคลาสสิก","สปอร์ตดิจิทัล","สมรรถนะสนาม","ข้อมูลเครื่องยนต์","โหมดสนาม"][i] : ["Classic Sport","Sport Digital","Track Performance","Engine Monitor","Track Day"][i]).font(.caption) }.padding(6).background(Color.white.opacity(0.08)).cornerRadius(10) }.buttonStyle(.plain)
+                                    Button { dash = i; page = 12 } label: { VStack { NativeDash(index:i, data:direct ? seat.values : live, thai:thai).aspectRatio(1.8, contentMode:.fit); Text(thai ? ["สปอร์ตคลาสสิก","สปอร์ตดิจิทัล","สมรรถนะสนาม","ข้อมูลเครื่องยนต์","โหมดสนาม"][i] : ["Classic Sport","Sport Digital","Track Performance","Engine Monitor","Track Day"][i]).font(.caption) }.padding(6).background(Color.white.opacity(0.08)).cornerRadius(10) }.buttonStyle(.plain)
                                 }
                             }
                         }
-                        if [5,7].contains(page) {
+                        if (page == 5 && !direct) || (page == 7 && !direct) {
                             GaugeWeb(tab: page == 12 ? "dashHome" : page == 5 ? "live" : "history", thai: thai, dash: dash).id("\(page)-\(thai)").frame(height: 720)
                         }
-                        if page == 9 || page == 10 { ECULibraryView(thai: thai) }
-                        if [6,8,11].contains(page) { Text(tr("เตรียมเมนูไว้ • ยังไม่เปิดใช้งาน","Coming soon • Not enabled")).foregroundColor(.secondary) }
+                        if (page == 7 && direct) || page == 14 { PhoneRunsView(seat:seat,thai:thai,accent:accent) }
+                        if page == 13 { SeatUpdateHelp(thai:thai,accent:accent,version:seat.version) }
+                        if page == 9 || page == 10 { ECULibraryView(thai: thai, theme: appTheme) }
+                        if page == 5 && direct {
+                            Text(seat.label(thai)).foregroundColor(accent)
+                            Text(tr("ค่าทดลอง • AFR* ไม่ใช่ค่าที่วัดจริง","Experimental • AFR* is not measured")).font(.caption)
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())]) { ForEach(["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr"],id:\.self) { k in tile(["rpm":"RPM","speed_kmh":tr("ความเร็ว* (km/h)","Speed* (km/h)"),"tps_pct":"TPS* (%)","map_kpa":"MAP* (kPa)","coolant_c":tr("น้ำหล่อเย็น* (°C)","Coolant* (°C)"),"charging_v":tr("แรงดัน* (V)","Voltage* (V)"),"inj_ms":"INJ* (ms)","o2_v":"O2* (V)","trim":"TRIM* (%)","afr":"AFR*"][k] ?? k, value(seat.values[k],"")) } }
+                        }
+                        if page == 6 && direct {
+                            Text(tr("กราฟรอบเครื่อง BLE","BLE RPM graph")).foregroundColor(accent)
+                            Canvas { ctx,size in let a=seat.samples;guard a.count>1 else{return};var path=Path();for (i,v) in a.enumerated(){let pt=CGPoint(x:Double(i)*size.width/Double(max(1,a.count-1)),y:size.height*(1-min(v/15000,1)));if i==0{path.move(to:pt)}else{path.addLine(to:pt)}};ctx.stroke(path,with:.color(accent),lineWidth:2) }.frame(height:160)
+                            AFRGraphView(seat:seat,thai:thai,accent:accent)
+                        }
+                        if page == 11 { AFRLabView(seat:seat,thai:thai,accent:accent) }
+                        if (page == 6 && !direct) || page == 8 { Text(tr("เตรียมเมนูไว้ • ยังไม่เปิดใช้งาน","Coming soon • Not enabled")).foregroundColor(.secondary) }
                         NavPanel(nav: nav, gps: gps, thai: thai).frame(height: page == 1 ? nil : 0).clipped().opacity(page == 1 ? 1 : 0).allowsHitTesting(page == 1).accessibilityHidden(page != 1)
                         if page == 2 && !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
                     }.padding()
-                } } }.task(id: page) {
-                    guard page == 4 || page == 12 else { return }
+                } } }.task(id: "\(page)-\(direct)") {
+                    guard !direct && (page == 4 || page == 12) else { return }
                     while !Task.isCancelled {
                         do { var req = URLRequest(url: URL(string:"http://192.168.4.1/api/live")!); req.timeoutInterval = 2; req.cachePolicy = .reloadIgnoringLocalCacheData
                             let (bytes, response) = try await URLSession.shared.data(for:req)
@@ -775,8 +1037,11 @@ private struct ECUModelInfo: Codable, Identifiable {
 }
 private struct ECULibraryView: View {
     let thai: Bool
+    let theme: String
     @State private var models: [ECUModelInfo] = []
     @State private var query = ""
+    @State private var exactCode = ""
+    @State private var exactResult = ""
     @State private var family = ""
     @State private var filter = 0
     @State private var selected: ECUModelInfo?
@@ -788,13 +1053,22 @@ private struct ECULibraryView: View {
     @State private var busy = false
     @State private var message = ""
     @State private var loadFailed = false
-    private let accent = Color.cyan
-    init(thai: Bool) { self.thai = thai }
+    var accent: Color { phiTheme(theme).primary }
+    var accent2: Color { phiTheme(theme).secondary }
+    init(thai: Bool, theme: String) { self.thai = thai; self.theme = theme }
     func tr(_ th: String,_ en: String) -> String { thai ? th : en }
     var favoriteSet: Set<String> { Set(favorites.split(separator: "|").map(String.init)) }
     var visible: [ECUModelInfo] { models.filter { m in
         (family.isEmpty || m.family == family) && (query.trimmingCharacters(in: .whitespaces).isEmpty || (m.id + " " + m.name + " " + m.ecuCode).localizedCaseInsensitiveContains(query.trimmingCharacters(in: .whitespaces))) && (filter == 0 || (filter == 1 && m.hasBin && m.hasXdf) || (filter == 2 && favoriteSet.contains(m.id)) || (filter == 3 && recent == m.id))
     } }
+    func matchCode(){
+        let code=exactCode.trimmingCharacters(in:.whitespacesAndNewlines).uppercased()
+        guard code.range(of:"^[0-9]{5}-[A-Z0-9]{3,5}-[A-Z0-9]{3,5}$",options:.regularExpression) != nil else{exactResult=tr("กรอกรหัสเต็มจากสติกเกอร์","Enter full label code");return}
+        let matches=models.filter{$0.ecuCode.uppercased()==code}
+        query=code;family="";filter=0;selected=nil
+        if matches.count==1,let m=matches.first {recent=m.id;message="";selected=m;exactResult=tr("พบรหัสตรงฐานข้อมูล (ยังไม่ยืนยันจาก ECU)","Catalog code matched (not ECU-verified)")}
+        else {exactResult=matches.isEmpty ? tr("ไม่พบรหัสตรง","No exact code match") : tr("พบหลายรายการ • ต้องตรวจสอบเอง","Multiple matches • verify manually")}
+    }
     func toggle(_ m: ECUModelInfo) { var set = favoriteSet; if set.contains(m.id) { set.remove(m.id) } else { set.insert(m.id) }; favorites = set.sorted().joined(separator: "|") }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -802,21 +1076,26 @@ private struct ECULibraryView: View {
             Text(tr("ออฟไลน์ • ตรวจสอบไฟล์เท่านั้น","Offline catalog • inspection only")).font(.caption).foregroundColor(.secondary)
             HStack { stat(tr("รายการ ECU","ECU entries"),models.count); stat(tr("มี BIN + XDF","Has BIN + XDF"),models.filter{$0.hasBin && $0.hasXdf}.count); stat(tr("ตระกูลรถ","Families"),Set(models.map(\.family)).count) }
             TextField(tr("ค้นหารุ่นรถ / รหัส ECU","Search model / ECU code"),text:$query).textFieldStyle(.roundedBorder)
+            HStack { TextField(tr("รหัส ECU จากสติกเกอร์กล่อง","ECU code from label"),text:$exactCode).textFieldStyle(.roundedBorder).textInputAutocapitalization(.characters).autocorrectionDisabled();Button(tr("จับคู่รหัส","Match code")){matchCode()}.buttonStyle(.bordered) }
+            Text(tr("ยังอ่านรหัส ECU จริงผ่าน BLE ไม่ได้ • ระบุรหัสจากสติกเกอร์","Live ECU identification unavailable • Enter label code")).font(.caption).foregroundColor(.secondary)
+            if !exactResult.isEmpty { Text(exactResult).font(.caption).foregroundColor(.orange) }
+
             HStack { Picker(tr("ตระกูลรถ","Family"),selection:$family) { Text(tr("ทุกรุ่น","All models")).tag(""); ForEach(Array(Set(models.map(\.family))).sorted(),id:\.self) { Text($0).tag($0) } }; Spacer(); Picker(tr("ตัวกรอง","Filter"),selection:$filter) { Text(tr("ทั้งหมด","All")).tag(0); Text(tr("ครบคู่","Both files")).tag(1); Text(tr("รายการโปรด","Favorites")).tag(2); Text(tr("ล่าสุด","Recent")).tag(3) }.pickerStyle(.menu) }
             Text(tr("พบ \(visible.count) รายการ","\(visible.count) results")).font(.caption).foregroundColor(.secondary)
             if loadFailed { Text(tr("อ่านฐานข้อมูลไม่ได้","Cannot read catalog")).foregroundColor(.orange) }
             else if visible.isEmpty { Text(tr("ไม่พบรายการ","No results")).foregroundColor(.secondary) }
             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())],spacing:10) { ForEach(visible) { m in
                 VStack(alignment:.leading,spacing:8) {
-                    HStack { Image(systemName:"bicycle").font(.title2).foregroundColor(accent); Text(m.id).font(.headline).foregroundColor(accent); Spacer(); Button { toggle(m) } label: { Image(systemName:favoriteSet.contains(m.id) ? "star.fill" : "star").foregroundColor(.yellow) }.buttonStyle(.plain) }
-                    Text(m.name).font(.subheadline); Text(m.ecuCode).font(.caption).foregroundColor(.secondary)
+                    HStack { Text(m.id).font(.headline).foregroundColor(accent); Spacer(); Button { toggle(m) } label: { Image(systemName:favoriteSet.contains(m.id) ? "star.fill" : "star").foregroundColor(.yellow) }.buttonStyle(.plain) }
+                    VehicleThumb(model: m, primary: accent, secondary: accent2)
+                    Text(m.ecuCode).font(.caption).foregroundColor(.secondary)
                     HStack { fileBadge("BIN",m.hasBin); fileBadge("XDF",m.hasXdf) }
-                    Button { selected = m; recent = m.id; message = "" } label: { Text(tr("ดู / เลือกไฟล์","View / select files")).frame(maxWidth:.infinity) }.buttonStyle(.bordered)
+                    Button { selected = m; recent = m.id; message = "" } label: { Text(tr("ดู / เลือกไฟล์","View / select files")).frame(maxWidth:.infinity) }.buttonStyle(.borderedProminent).tint(accent)
                 }.padding(12).frame(maxWidth:.infinity,alignment:.leading).background(Color.white.opacity(0.055)).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5))).cornerRadius(12)
             } }
         }.onAppear { if models.isEmpty { do { guard let url = Bundle.main.url(forResource:"ecu_catalog",withExtension:"json") else { throw URLError(.fileDoesNotExist) }; models = try JSONDecoder().decode([ECUModelInfo].self,from:Data(contentsOf:url)) } catch { loadFailed = true } } }
         .sheet(isPresented:$configure) { NavigationStack { Form { TextField("HTTPS API URL",text:$apiBase).textInputAutocapitalization(.never).autocorrectionDisabled(); SecureField(tr("รหัส API (ใช้ในรอบนี้)","API key (this session)"),text:$apiKey); Text(tr("ใช้ URL ของ Render และ PHILIN_API_KEY ของคุณ ไม่ต้องใส่ GitHub Token","Use your Render URL and PHILIN_API_KEY, not your GitHub token.")) }.navigationTitle(tr("ตั้งค่า Cloud","Cloud settings")).toolbar { ToolbarItem(placement:.confirmationAction) { Button(tr("เสร็จ","Done")) { configure = false } } } } }
-        .sheet(item:$selected) { m in NavigationStack { List { Section { Text(m.name); Text(m.ecuCode); Text(tr("ยังไม่ยืนยันความเข้ากันได้กับ ECU จริง • ห้ามแฟลช","ECU compatibility not verified • Do not flash")).foregroundColor(.orange) }; Section(tr("ไฟล์ในฐานข้อมูล","Catalog files")) { ForEach(m.files) { f in VStack(alignment:.leading,spacing:6) { Text(f.name).font(.subheadline); Text("\(f.kind.uppercased()) • \(f.size) B").font(.caption); Button(tr("ดาวน์โหลดตรวจ SHA-256","Download & verify SHA-256")) { Task { await download(f) } }.disabled(busy) } } }; if !message.isEmpty { Text(message) }; if busy { ProgressView() } }.navigationTitle(m.id).toolbar { ToolbarItem(placement:.confirmationAction) { Button(tr("ปิด","Close")) { selected = nil }.disabled(busy) } }.interactiveDismissDisabled(busy) } }
+        .sheet(item:$selected) { m in NavigationStack { List { Section { Text(m.name); Text(m.ecuCode); Text(tr("ยังไม่ยืนยันความเข้ากันได้กับ ECU จริง • ห้ามแฟลช","ECU compatibility not verified • Do not flash")).foregroundColor(.orange) }; Section(tr("ไฟล์ในฐานข้อมูล","Catalog files")) { ForEach(m.files) { f in VStack(alignment:.leading,spacing:6) { Text(f.name).font(.subheadline); Text("\(f.kind.uppercased()) • \(f.size) B").font(.caption); Button(tr("ดาวน์โหลดไฟล์","Download file")) { Task { await download(f) } }.disabled(busy) } } }; if !message.isEmpty { Text(message) }; if busy { ProgressView() } }.navigationTitle(m.id).toolbar { ToolbarItem(placement:.confirmationAction) { Button(tr("ปิด","Close")) { selected = nil }.disabled(busy) } }.tint(accent).interactiveDismissDisabled(busy) } }
     }
     func stat(_ label:String,_ count:Int) -> some View { VStack { Text("\(count)").font(.title2.bold()).foregroundColor(accent); Text(label).font(.caption) }.frame(maxWidth:.infinity).padding(8).background(Color.white.opacity(0.06)).cornerRadius(10) }
     func fileBadge(_ label:String,_ exists:Bool) -> some View { Label(label,systemImage:exists ? "checkmark.circle" : "minus.circle").font(.caption).foregroundColor(exists ? .green : .secondary) }
@@ -831,7 +1110,126 @@ private struct ECULibraryView: View {
             let folder = try FileManager.default.url(for:.applicationSupportDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("ECUCache",isDirectory:true)
             try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true,attributes:nil)
             try data.write(to:folder.appendingPathComponent(f.sha256+"."+f.kind),options:.atomic)
-            message = tr("ตรวจ SHA-256 ผ่าน • เก็บในแอปแล้ว (ไม่ใช่การรับรอง ECU)","SHA-256 verified • saved in app (not ECU compatibility)")
+            message = tr("ดาวน์โหลดสำเร็จ • บันทึกไฟล์แล้ว (ยังไม่ยืนยันความเข้ากันได้กับ ECU)","Download complete • file saved (ECU compatibility unverified)")
         } catch { message = tr("ดาวน์โหลดหรือยืนยันไฟล์ไม่สำเร็จ","Download or verification failed") }
+    }
+}
+
+private struct PhoneRunsView: View {
+    @ObservedObject var seat: SeatDirect
+    let thai: Bool
+    let accent: Color
+    @State private var remove: URL?
+    func tr(_ th:String,_ en:String)->String{thai ? th:en}
+    var body: some View {
+        VStack(alignment:.leading,spacing:10){
+            Text(tr("บันทึกการวิ่งในโทรศัพท์","Phone run recordings")).font(.headline).foregroundColor(accent)
+            Text(tr("บันทึกเฉพาะเฟรม BLE ใหม่ที่ใช้ได้ • ค่าทดลอง • แอปต้องเปิดอยู่","Fresh valid BLE frames only • Experimental values • Keep app open")).font(.caption)
+            HStack { Button(tr("เริ่มบันทึก","Start recording")){seat.startRun()}.disabled(seat.runActive || seat.state != "live"); Button(tr("หยุดและบันทึก","Stop & save")){seat.stopRun()}.disabled(!seat.runActive); Spacer();Text("\(seat.runCount) "+tr("ตัวอย่าง","samples")) }.buttonStyle(.bordered)
+            if seat.runError { Text(tr("บันทึกไฟล์ไม่สำเร็จ","Recording file error")).foregroundColor(.orange) }
+            if seat.runFiles.isEmpty { Text(tr("ยังไม่มีไฟล์บันทึก","No recordings")) }
+            ForEach(seat.runFiles,id:\.self){url in HStack{Text(url.lastPathComponent).font(.caption);Spacer();ShareLink(item:url){Text(tr("ส่งออก CSV","Export CSV"))}.disabled(seat.runActive);Button(role:.destructive){remove=url}label:{Image(systemName:"trash")}.disabled(seat.runActive)} }
+        }.tint(accent).onAppear{seat.loadRuns()}.alert(tr("ลบไฟล์นี้?","Delete this file?"),isPresented:Binding(get:{remove != nil},set:{if !$0{remove=nil}})){Button(tr("ลบ","Delete"),role:.destructive){if let url=remove{seat.deleteRun(url)};remove=nil};Button(tr("ยกเลิก","Cancel"),role:.cancel){remove=nil}}
+    }
+}
+private struct SeatUpdateHelp: View {
+    let thai:Bool;let accent:Color;let version:String
+    func tr(_ th:String,_ en:String)->String{thai ? th:en}
+    var body:some View{VStack(alignment:.leading,spacing:12){
+        Text(tr("อัปเดตเฟิร์มแวร์ใต้เบาะ","Seat firmware update")).font(.headline).foregroundColor(accent)
+        Text("Seat V"+version)
+        Text(tr("ดับเครื่อง รักษาไฟเลี้ยงให้คงที่ และใช้ไฟล์ .bin ของ ESP32 ใต้เบาะเท่านั้น","Engine off, stable power; use only the ESP32 seat application .bin."))
+        Text(tr("กด BOOT ของบอร์ดใต้เบาะค้าง 3 วินาทีขณะบอร์ดทำงาน จากนั้นเชื่อม Wi-Fi PhiLin-SEAT-UPDATE ในการตั้งค่าโทรศัพท์","Hold seat BOOT for 3 seconds while running, then join PhiLin-SEAT-UPDATE in phone Wi-Fi settings."))
+        Link(tr("เปิดหน้าอัปเดตใต้เบาะ","Open seat updater"),destination:URL(string:"http://192.168.4.1/seat-update")!).buttonStyle(.bordered)
+        Text(tr("รองรับ V2.1 ขึ้นไป • หน้าอัปเดตเปิดในเบราว์เซอร์ • ใช้รหัส OTA เดิม","V2.1+ • Opens in browser • Use existing OTA credentials")).font(.caption)
+        Text(tr("หลังบอร์ดเริ่มใหม่ ให้เชื่อม BLE แล้วตรวจเวอร์ชันอีกครั้ง","Reconnect BLE after reboot and verify firmware version.")).font(.caption)
+    }.tint(accent)}
+}
+
+private struct AFRGraphView: View {
+    @ObservedObject var seat: SeatDirect
+    let thai: Bool; let accent: Color
+    var body: some View {
+        VStack(alignment:.leading) {
+            Text(thai ? "กราฟ AFR ประมาณ • เฟรมล่าสุด 120 จุด" : "Estimated AFR • last 120 frames").foregroundColor(accent)
+            Text(seat.values["afr"].map{String(format:"%.2f",$0)} ?? "--").font(.title2.monospacedDigit())
+            Canvas { ctx,size in
+                let a=seat.afrSamples; let w=max(1,size.width-42); let h=max(1,size.height-12)
+                for n in [10,12,14,16,18,20] { let y=6+h*(20-Double(n))/10;var p=Path();p.move(to:CGPoint(x:36,y:y));p.addLine(to:CGPoint(x:36+w,y:y));ctx.stroke(p,with:.color(.gray.opacity(0.3)),lineWidth:1);ctx.draw(Text("\(n)").font(.caption2).foregroundColor(.secondary),at:CGPoint(x:18,y:y)) }
+                var path=Path();var active=false
+                for (i,v) in a.enumerated(){guard let v=v else{active=false;continue};let point=CGPoint(x:36+w*Double(i)/119,y:6+h*(20-min(20,max(10,v)))/10);if active{path.addLine(to:point)}else{path.move(to:point)};active=true}
+                ctx.stroke(path,with:.color(accent),lineWidth:2)
+            }.frame(height:160)
+            Text(thai ? "ช่องว่าง = ไม่มีค่า • ไม่ใช่ Wideband" : "Gaps = unavailable • Not wideband").font(.caption)
+        }
+    }
+}
+private struct AFRLabView: View {
+    @ObservedObject var seat: SeatDirect
+    let thai: Bool; let accent: Color
+    @State private var reference=""
+    @State private var reset=false
+    func tr(_ th:String,_ en:String)->String{thai ? th:en}
+    @State private var selectedKey: Int? = nil
+    @State private var targetInput = ""
+    @State private var targetError = false
+    @FocusState private var targetFocused: Bool
+    func number(_ v: Double?) -> String { v.map { String(format:"%.2f",$0) } ?? "--" }
+    func binLabel(_ key:Int) -> String { let r=key/10,c=key%10;return (r==11 ? "11000+" : "\(r*1000)–\(r*1000+999)")+" RPM | TPS "+(c==9 ? "90–100%" : "\(c*10)–<\((c+1)*10)%") }
+    func choose(_ key:Int) { selectedKey=key;targetInput=seat.afrTargets[key].map{String(format:"%.2f",$0)} ?? "";targetError=false }
+    func saveTarget(_ key:Int) {
+        let raw=targetInput.trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:",",with:".")
+        guard let v=Double(raw),v.isFinite,(8...25).contains(v) else{targetError=true;return}
+        seat.afrTargets[key]=v;targetError=false;targetFocused=false
+    }
+    func cellView(_ key:Int)->some View {
+        let c=seat.afrCells[key] ?? AFRCell()
+        return Button { choose(key) } label: {
+            VStack(spacing:3) {
+                Text(number(c.mean)).font(.system(size:19,weight:.bold,design:.rounded)).monospacedDigit().foregroundColor(.white)
+                Text(afrHint(c,seat.afrTargets[key],thai)).font(.caption2).foregroundColor(.yellow).lineLimit(2).multilineTextAlignment(.center)
+                Text(tr("\(c.count) เฟรม","\(c.count) frames")).font(.caption2).foregroundColor(.secondary)
+            }.frame(width:112,height:65).background(Color.white.opacity(0.055)).overlay(RoundedRectangle(cornerRadius:6).stroke(accent.opacity(selectedKey==key ? 1:0.35),lineWidth:selectedKey==key ? 2:1))
+        }.buttonStyle(.plain)
+    }
+    @ViewBuilder func detail(_ key:Int)->some View {
+        let c=seat.afrCells[key] ?? AFRCell()
+        let target=seat.afrTargets[key]
+        VStack(alignment:.leading,spacing:8) {
+            Text(tr("วิเคราะห์ช่องที่เลือก","Selected cell analysis")).font(.headline).foregroundColor(accent)
+            Text(binLabel(key)).font(.subheadline)
+            Text(tr("AFR เฉลี่ย (ประมาณ): ","Mean AFR (estimated): ")+number(c.mean)+"  |  "+tr("เฟรม: ","Frames: ")+String(c.count)).monospacedDigit()
+            Text(tr("เป้าหมาย: ","Target: ")+number(target)+"  |  Δ "+number(c.mean.flatMap{m in target.map{m-$0}})).monospacedDigit()
+            HStack { TextField(tr("ตั้ง AFR เป้าหมายช่องนี้","Set cell AFR target"),text:$targetInput).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).focused($targetFocused);Button(tr("บันทึก","Save")){saveTarget(key)}.buttonStyle(.bordered);Button(tr("ล้าง","Clear")){seat.afrTargets.removeValue(forKey:key);targetInput="";targetError=false;targetFocused=false}.buttonStyle(.bordered) }
+            if targetError {Text(tr("กรอกตัวเลข 8–25 (ช่วงรับค่า ไม่ใช่ช่วงแนะนำ)","Enter 8–25 (input range, not a recommendation)")).font(.caption).foregroundColor(.yellow)}
+            Text(tr("น้ำมัน: ","Fuel: ")+afrHint(c,target,thai)).foregroundColor(.yellow)
+            Text(tr("อากาศ: ตรวจ MAP/TPS • ไม่สั่งเพิ่มหรือลด","Air: check MAP/TPS • no adjustment direction")).foregroundColor(.yellow)
+            Text("MAP*: "+number(c.mapCount>0 ? c.mapSum/Double(c.mapCount):nil)+" kPa | INJ*: "+number(c.injCount>0 ? c.injSum/Double(c.injCount):nil)+" ms").font(.caption)
+            Text(tr("ไฟจุดระเบิด: ต้องมีข้อมูลองศาไฟ แรงบิด และการน็อก","Ignition: requires timing, torque and knock data")).foregroundColor(.yellow)
+            Text(tr("Wideband กรอกมือ: ","Manual wideband: ")+number(c.referenceCount>0 ? c.referenceSum/Double(c.referenceCount):nil)+" ("+String(c.referenceCount)+")").font(.caption)
+            Text(tr("คำแนะนำเป็นเพียงจุดตรวจสอบจาก AFR ประมาณเทียบเป้าหมายที่คุณกำหนด ไม่ใช่คำสั่งจูน ต้องยืนยันด้วย Wideband ก่อนปรับจริง","Hints only compare estimated AFR with your target. Verify with wideband before tuning; no ECU adjustment is commanded.")).font(.caption).foregroundColor(.secondary)
+        }.padding(10).frame(maxWidth:.infinity,alignment:.leading).overlay(RoundedRectangle(cornerRadius:8).stroke(accent.opacity(0.65)))
+    }
+    var body: some View {
+        VStack(alignment:.leading,spacing:12) {
+            Text(tr("วิเคราะห์ AFR • Smart Tuning Advisor","AFR analysis • Smart Tuning Advisor")).font(.headline).foregroundColor(accent)
+            Text(tr("แตะช่องเพื่อตั้งเป้าหมายและดูคำแนะนำ • AFR/TPS ประมาณ • อย่างน้อย 10 เฟรม • แถบเปรียบเทียบ ±0.2 ไม่ใช่ความแม่นยำ","Tap a cell for target and advice • AFR/TPS estimated • minimum 10 frames • ±0.2 comparison band, not accuracy")).font(.caption)
+            Text(seat.label(thai)).foregroundColor(.secondary)
+            ScrollView(.horizontal) { Grid(horizontalSpacing:8,verticalSpacing:6) {
+                GridRow { Text("RPM / TPS");ForEach(0..<10){i in Text(i==9 ? "90–100%" : "\(i*10)–<\((i+1)*10)%")} }.font(.caption.bold())
+                ForEach(0..<12){r in GridRow { Text(r==11 ? "11000+" : "\(r*1000)–\(r*1000+999)");ForEach(0..<10){c in cellView(r*10+c) } }.font(.caption) }
+            } }
+            if let key=selectedKey { detail(key) }
+            AFRGraphView(seat:seat,thai:thai,accent:accent)
+            Text(tr("เปรียบเทียบกับ Wideband ภายนอก","External wideband comparison")).font(.headline).foregroundColor(accent)
+            Text(tr("กรอกค่าอ้างอิงจากเครื่องมือภายนอกที่ใช้สเกล AFR เดียวกัน เฉพาะช่วงคงที่โดยผู้ช่วย/บนแท่นทดสอบ ห้ามกดมือถือขณะขับ • ไม่ซิงก์เวลาอัตโนมัติ","Enter external reference on the same AFR scale at steady state with an assistant/on a test bench. Never operate while riding. Not time-synchronized.")).font(.caption)
+            HStack {TextField(tr("ค่า Wideband","Wideband AFR"),text:$reference).keyboardType(.decimalPad).textFieldStyle(.roundedBorder);Button(tr("บันทึกคู่ค่า","Save pair")){seat.captureReference(reference,thai:thai)}.buttonStyle(.bordered).disabled(seat.state != "live" || seat.values["afr"] == nil)}
+            let errors=seat.comparison;let n=errors.count
+            Text(tr("คู่ตัวอย่าง: \(n)","Pairs: \(n)"))
+            if n>0 {Text(String(format:"MAE %.3f AFR | ±0.2: %.1f%%",errors.map{abs($0)}.reduce(0,+)/Double(n),100*Double(errors.filter{abs($0)<=0.2}.count)/Double(n))).monospacedDigit()}
+            Text(seat.compareMessage).font(.caption)
+            Text(tr("ส่งออก CSV จากเมนูบันทึกในโทรศัพท์ • ผลเปรียบเทียบยังไม่ใช่การรับรอง ±0.2","Export CSV in phone recordings • Comparison does not certify ±0.2")).font(.caption)
+            Button(tr("ล้างตารางและเริ่มชุดทดสอบใหม่","Reset table and start new test")){reset=true}.buttonStyle(.bordered)
+        }.tint(accent).alert(tr("เริ่มชุดใหม่? ไฟล์ CSV เดิมยังอยู่","Start new test? Existing CSV remains"),isPresented:$reset){Button(tr("เริ่มใหม่","Reset"),role:.destructive){seat.clearAFR();selectedKey=nil;targetInput="";targetError=false};Button(tr("ยกเลิก","Cancel"),role:.cancel){}}
     }
 }

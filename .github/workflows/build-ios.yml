@@ -3,7 +3,7 @@ name: PhiLin iOS Cloud Build
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, test-hybrid-seat-2.2]
 
 permissions:
   contents: read

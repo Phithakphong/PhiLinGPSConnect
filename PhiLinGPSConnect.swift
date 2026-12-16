@@ -121,7 +121,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.14", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.15", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -346,6 +346,40 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private var pending = false; private var enabled = false
     private var retries = 0
     private var attempt = UUID()
+    private var hybridEpoch = UUID()
+    private var hybridBusy = false
+    private func gaugeNetwork() -> Bool {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head)==0 else{return false}
+        defer{freeifaddrs(head)}
+        var cursor=head
+        while let item=cursor {
+            let a=item.pointee
+            if String(cString:a.ifa_name)=="en0",let addr=a.ifa_addr,addr.pointee.sa_family==UInt8(AF_INET){
+                var host=[CChar](repeating:0,count:Int(NI_MAXHOST))
+                if getnameinfo(addr,socklen_t(addr.pointee.sa_len),&host,socklen_t(host.count),nil,0,NI_NUMERICHOST)==0,String(cString:host).hasPrefix("192.168.4."){return true}
+            }
+            cursor=a.ifa_next
+        }
+        return false
+    }
+    private func pollHybridGauge(){
+        guard state=="gauge",!hybridBusy else{return}
+        guard gaugeNetwork() else{values=[:];return}
+        hybridBusy=true;let epoch=hybridEpoch
+        var req=URLRequest(url:URL(string:"http://192.168.4.1/api/live")!)
+        req.timeoutInterval=2;req.cachePolicy = .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with:req){[weak self] data,response,error in
+            var result:[String:Double]=[:]
+            if error==nil,(response as? HTTPURLResponse)?.statusCode==200,let data=data,data.count<=32768,let obj=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] {
+                result=obj.compactMapValues{($0 as? NSNumber)?.doubleValue}
+                if result["valid"] != 1{result=[:]}
+                else if result["raw_calibration"]==1{result["afr"]=result["afr_estimate"];result["isc"]=result["isc_raw21"];result["ign"]=nil;if result["trim_available"] != 1{result["trim"]=nil}}
+            }
+            let snapshot=result
+            DispatchQueue.main.async{guard let self=self else{return};self.hybridBusy=false;guard self.state=="gauge",self.hybridEpoch==epoch else{return};self.values=self.gaugeNetwork() ? snapshot : [:]}
+        }.resume()
+    }
     func scan() {
         enabled = true; devices = []; values = [:]; samples = []; clearAFR()
         if central == nil { central = CBCentralManager(delegate:self, queue:nil) }
@@ -355,7 +389,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private func startScan() { guard enabled, peer == nil else { return }; state = "scan"; central?.scanForPeripherals(withServices:[Self.service],options:nil) }
     func choose(_ p: CBPeripheral) { retries=0; connect(p) }
     private func connect(_ p:CBPeripheral) { central?.stopScan(); devices=[]; peer=p;state="connecting";p.delegate=self;central?.connect(p,options:nil);let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+12){[weak self] in guard let self=self,self.enabled,self.attempt==stamp,self.state=="connecting",self.peer?.identifier==p.identifier else{return};self.central?.cancelPeripheralConnection(p)} }
-    func stop() { afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; state="off"; lastSequence=nil }
+    func stop() { hybridEpoch=UUID();afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; state="off"; lastSequence=nil }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         if central.state == .poweredOn { startScan() } else { stopRun();values=[:]; state=enabled ? "bluetooth":"off"; timer?.invalidate(); timer=nil; peer=nil; characteristic=nil; pending=false; lastSequence=nil }
     }
@@ -366,7 +400,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func centralManager(_ central:CBCentralManager,didConnect peripheral:CBPeripheral) { guard enabled, peer?.identifier==peripheral.identifier else { central.cancelPeripheralConnection(peripheral);return }; peripheral.delegate=self; peripheral.discoverServices([Self.service]) }
     func centralManager(_ central:CBCentralManager,didFailToConnect peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
-    private func lost(_ p:CBPeripheral) { afrSamples=[];phasePrevious=nil;steadySince=nil; guard peer?.identifier==p.identifier else { return }; stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
+    private func lost(_ p:CBPeripheral) { afrSamples=[];phasePrevious=nil;steadySince=nil; guard peer?.identifier==p.identifier else { return };hybridEpoch=UUID(); stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
     func peripheral(_ peripheral:CBPeripheral,didDiscoverServices error:Error?) { guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let service=peripheral.services?.first(where:{$0.uuid==Self.service}) else { state="unsupported";return }; peripheral.discoverCharacteristics([Self.snapshot],for:service) }
     func peripheral(_ peripheral:CBPeripheral,didDiscoverCharacteristicsFor service:CBService,error:Error?) {
         guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let c=service.characteristics?.first(where:{$0.uuid==Self.snapshot && $0.properties.contains(.read)}) else { state="unsupported";return }
@@ -376,13 +410,19 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private func tick() {
         guard let p=peer,let c=characteristic else{return}
         if Date().timeIntervalSince(lastReply)>3 { values=[:];state="waiting";central?.cancelPeripheralConnection(p);return }
-        if Date().timeIntervalSince(lastSample)>2 { afrSamples=[];values=[:];state="waiting" }
+        if state != "gauge" && state != "priority" && Date().timeIntervalSince(lastSample)>2 { afrSamples=[];values=[:];state="waiting" };if state=="gauge"{pollHybridGauge()}
         if !pending { pending=true;p.readValue(for:c) }
     }
     func peripheral(_ peripheral:CBPeripheral,didUpdateValueFor characteristic:CBCharacteristic,error:Error?) {
         guard peer?.identifier==peripheral.identifier,characteristic.uuid==Self.snapshot else{return};pending=false
         guard error==nil,let d=characteristic.value,d.count==20 else{afrSamples=[];values=[:];state="waiting";return};let a=Array(d);guard a[0]==0xA6 else{afrSamples=[];values=[:];state="unsupported";return}
         lastReply=Date();let seq=Int(a[18])*256+Int(a[19]);let v=Int(a[16])*256+Int(a[17]);version="\(v/100).\(v%100)"
+        if v>=202 && a[1]&0xC0 != 0 {
+            let next=a[1]&0x80 != 0 ? "gauge":"priority"
+            if state != next { hybridEpoch=UUID();stopRun();afrSamples=[];samples=[];phasePrevious=nil;steadySince=nil;lastSequence=nil;values=[:];state=next }
+            if next=="gauge"{pollHybridGauge()};return
+        }
+        if state=="gauge" || state=="priority"{hybridEpoch=UUID();lastSequence=nil;lastSample=Date.distantPast;values=[:];state="waiting"}
         guard a[1]&1 != 0 else{afrSamples=[];phasePrevious=nil;steadySince=nil;values=[:];state="waiting";lastSequence=nil;return}
         let newSample = lastSequence != seq
         if newSample { lastSequence=seq;lastSample=Date();samples.append(Double(Int(a[2])*256+Int(a[3])));if samples.count>120{samples.removeFirst()} }
@@ -395,7 +435,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if a[1]&4 != 0 && rpm>0 && inj>0 && a[14]<=51{x["afr"]=20-Double(a[14])*0.17857}
         values=x;state="live";if newSample { sampleAFR(x); appendRun(x) }
     }
-    func label(_ thai:Bool)->String { switch state { case "scan":return thai ? "เลือกกล่องใต้เบาะ":"Select seat module";case "connecting":return thai ? "กำลังเชื่อมต่อ":"Connecting";case "live":return thai ? "BLE • ECU เชื่อมต่อ":"BLE • ECU live";case "waiting":return thai ? "BLE • รอข้อมูล ECU":"BLE • Waiting ECU";case "unsupported":return thai ? "ต้องอัปเดตกล่อง V2.0":"Seat V2.0 required";case "bluetooth":return thai ? "เปิด Bluetooth และอนุญาตสิทธิ์":"Enable Bluetooth and permission";default:return thai ? "ยังไม่เชื่อมต่อ":"Disconnected"} }
+    func label(_ thai:Bool)->String { switch state { case "scan":return thai ? "เลือกกล่องใต้เบาะ":"Select seat module";case "connecting":return thai ? "กำลังเชื่อมต่อ":"Connecting";case "live":return thai ? "BLE • ECU เชื่อมต่อ":"BLE • ECU live";case "gauge":return gaugeNetwork() ? (thai ? "เกจเป็นหลัก • ผ่าน Wi-Fi":"Gauge priority • Via Wi-Fi") : (thai ? "เกจเป็นหลัก • เชื่อม Wi-Fi PhiLin":"Gauge priority • Join PhiLin Wi-Fi");case "priority":return thai ? "อุปกรณ์อื่นได้รับสิทธิ์ • รอเชื่อมต่อ":"Another device has priority • Waiting";case "waiting":return thai ? "BLE • รอข้อมูล ECU":"BLE • Waiting ECU";case "unsupported":return thai ? "ต้องอัปเดตกล่อง V2.0":"Seat V2.0 required";case "bluetooth":return thai ? "เปิด Bluetooth และอนุญาตสิทธิ์":"Enable Bluetooth and permission";default:return thai ? "ยังไม่เชื่อมต่อ":"Disconnected"} }
 }
 @main struct PhiLinGPSConnectApp: App {
     @UIApplicationDelegateAdaptor(OrientationDelegate.self) var orientationDelegate
@@ -444,7 +484,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 } else { ScrollView {
                     VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.14").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.15").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -482,7 +522,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.14").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.15").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -1356,7 +1396,7 @@ private struct PhiLinUpdateCenter: View {
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
         guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.14"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.15"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
         return c.url
     }
     var body: some View {

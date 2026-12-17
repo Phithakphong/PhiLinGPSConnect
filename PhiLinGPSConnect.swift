@@ -121,7 +121,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.15", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.16", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -484,7 +484,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 } else { ScrollView {
                     VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.15").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.16").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -514,7 +514,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                             Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow) }
                             Text(tr("จูนและไฟล์","Tuning and files")).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("จูนตาราง","Tune tables"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); menuCard(10, tr("คลัง BIN / XDF","BIN / XDF library"), "", "folder", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("สตูดิโอจูน","Tune Studio"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); menuCard(10, tr("คลัง BIN / XDF","BIN / XDF library"), "", "folder", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
                             menuCard(15, tr("ศูนย์อัปเดต","Update Center"), "", "arrow.up.circle", accent)
                         } else {
@@ -522,7 +522,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.15").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.16").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -560,7 +560,8 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                             AFRGraphView(seat:seat,thai:thai,accent:accent)
                         }
                         if page == 11 { AFRLabView(seat:seat,thai:thai,accent:accent) }
-                        if (page == 6 && !direct) || page == 8 { Text(tr("เตรียมเมนูไว้ • ยังไม่เปิดใช้งาน","Coming soon • Not enabled")).foregroundColor(.secondary) }
+                        if page == 8 { PhiLinTuneStudioWeb(thai: thai).frame(height: 760) }
+                        if (page == 6 && !direct) { Text(tr("เตรียมเมนูไว้ • ยังไม่เปิดใช้งาน","Coming soon • Not enabled")).foregroundColor(.secondary) }
                         NavPanel(nav: nav, gps: gps, thai: thai).frame(height: page == 1 ? nil : 0).clipped().opacity(page == 1 ? 1 : 0).allowsHitTesting(page == 1).accessibilityHidden(page != 1)
                         if page == 2 && !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
@@ -1396,7 +1397,7 @@ private struct PhiLinUpdateCenter: View {
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
         guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.15"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.16"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
         return c.url
     }
     var body: some View {
@@ -1408,4 +1409,35 @@ private struct PhiLinUpdateCenter: View {
             Text(tr("เปิดผ่านเบราว์เซอร์ • IPA ยังต้องเซ็นและติดตั้งด้วยวิธีเดิม • ไม่มี TestFlight แบบเสียเงิน","Opens in browser • IPA still requires signing and installation • No paid TestFlight" )).font(.caption).foregroundColor(.secondary)
         }.padding(12).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
     }
+}
+
+private struct PhiLinTuneStudioWeb: UIViewRepresentable {
+ let thai: Bool
+ func makeUIView(context: Context) -> WKWebView { let web = WKWebView(frame: .zero); web.loadHTMLString(Self.html.replacingOccurrences(of: "__TH__", with: thai ? "true" : "false"), baseURL: nil); return web }
+ func updateUIView(_ uiView: WKWebView, context: Context) {}
+ private static let html = #"""
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#edf3ff;font:14px -apple-system,BlinkMacSystemFont,Roboto,sans-serif;padding:12px}h1{font-size:24px;margin:0 0 4px}small,p{color:#a5b6ca}p{line-height:1.5;margin:8px 0}.card{background:#142135;border:1px solid #263953;border-radius:14px;padding:12px;margin:10px 0}.inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}label{display:block;color:#a5b6ca;font-size:12px}input,select,button{max-width:100%;font:inherit;color:#eaf4ff;background:#20334b;border:1px solid #385574;border-radius:9px;padding:9px}input[type=file]{width:100%;font-size:11px}button{cursor:pointer}button.active{background:#2563eb}select{width:100%}#grid{overflow:auto;max-height:340px;border:1px solid #263953;border-radius:9px;touch-action:pan-x pan-y}table{border-collapse:separate;border-spacing:1px;font-variant-numeric:tabular-nums;white-space:nowrap}th,td{text-align:center;padding:7px 9px;min-width:62px}th{background:#20334b;position:sticky;top:0;z-index:2;color:#c9dbef}th:first-child,td:first-child{position:sticky;left:0;z-index:1;background:#20334b}th:first-child{z-index:3}td{background:#1a2a3f;cursor:pointer}.up{color:#ffaba1;background:#512e39}.down{color:#9ce2ff;background:#193e56}.selected{outline:2px solid #69afff;outline-offset:-2px}#notice{color:#f8cb84}.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.row>*{flex:1}#stat{color:#7dd3fc}.hidden{display:none}</style></head><body>
+<h1>PhiLin <span style="color:#69afff">Tune Studio</span></h1><small id="sub"></small><div class="card"><div class="inputs"><label><span id="l1"></span><input id="bin" type="file"></label><label><span id="l2"></span><input id="stock" type="file"></label><label><span id="l3"></span><input id="xdf" type="file"></label></div><p id="notice"></p></div>
+<div class="card"><label id="choose"></label><select id="tables"></select><p id="desc"></p><p id="stat"></p><div class="row"><button id="current"></button><button id="reference"></button><button id="delta"></button><button id="zoomout">−</button><button id="zoomin">+</button></div><p id="modehint"></p><div id="grid"></div><p id="detail"></p><div class="row"><input id="pct" type="number" min="-100" max="100" step="0.1" value="0"><button id="preview"></button><button id="clear"></button></div><p id="draft"></p></div><p id="lock"></p>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), th=__TH__, tr=(a,b)=>th?a:b;
+const words={sub:tr('วิเคราะห์ตารางออฟไลน์ • รุ่นทดลอง','Offline calibration review • Preview'),l1:tr('BIN ที่ใช้งาน','Current BIN'),l2:tr('BIN อ้างอิง (ไม่บังคับ)','Reference BIN (optional)'),l3:'XDF',choose:tr('เลือกหมวดและตาราง','Choose category and table'),current:tr('ปัจจุบัน','Current'),reference:tr('อ้างอิง','Reference'),delta:tr('ส่วนต่าง %','Delta %'),modehint:tr('แตะช่องเพื่อเลือก • ลากเพื่อเลื่อน • + / − ซูม','Tap cells to select • drag to scroll • + / − zoom'),preview:tr('ทดลองเปลี่ยน %','Preview change %'),clear:tr('ล้างการเลือก','Clear selection'),lock:tr('อ่านและจำลองเท่านั้น • ไม่แก้ BIN ไม่เขียน ECU • ยังไม่ยืนยัน Checksum หรือความถูกต้องของ XDF','Read and simulate only • No BIN changes or ECU writes • Checksum and XDF accuracy unverified')};Object.keys(words).forEach(k=>$(k).textContent=words[k]);
+let bin=null,stock=null,tables=[],mode='current',chosen=new Set(),scale=1;
+function msg(s){$('notice').textContent=s}
+function n(v,d=0){return v==null||v===''?d:Number(v)}
+function axis(t,k){return Array.from(t.children).find(e=>e.tagName==='XDFAXIS'&&e.getAttribute('id')===k)}
+function val(e,k,d=''){return e?.querySelector(k)?.textContent||d}
+function linear(s){s=s.toUpperCase().replace(/[\s()]/g,'');let m=s.match(/^X(?:([*/])([+-]?\d*\.?\d+))?([+-]\d*\.?\d+)?$/);if(!m)return null;let a=m[1]==='/'?1/Number(m[2]):m[1]==='*'?Number(m[2]):1,b=Number(m[3]||0);return Number.isFinite(a)&&Number.isFinite(b)?[a,b]:null}
+function parse(txt){let d=new DOMParser().parseFromString(txt,'application/xml');if(d.querySelector('parsererror')||d.documentElement.tagName!=='XDFFORMAT')throw Error(tr('XDF ไม่ถูกต้อง','Invalid XDF'));let h=d.querySelector('XDFHEADER BASEOFFSET');if(n(h?.getAttribute('offset'))!==0)throw Error(tr('ยังไม่รองรับ Base offset','Base offset unsupported'));let cats={};d.querySelectorAll('XDFHEADER CATEGORY').forEach(e=>cats[n(e.getAttribute('index'))]=e.getAttribute('name'));let out=[];d.querySelectorAll('XDFTABLE').forEach(t=>{let z=axis(t,'z'),e=z?.querySelector('EMBEDDEDDATA');if(!e)return;let a=n(e.getAttribute('mmedaddress'),-1),bits=n(e.getAttribute('mmedelementsizebits')),r=n(e.getAttribute('mmedrowcount'),n(val(axis(t,'y'),'indexcount'),1)),c=n(e.getAttribute('mmedcolcount'),n(val(axis(t,'x'),'indexcount'),1)),f=n(e.getAttribute('mmedtypeflags')),eq=z.querySelector('MATH')?.getAttribute('equation')||'X';let ab=linear(eq);if(![8,16].includes(bits)||!Number.isInteger(a)||a<0||r<1||c<1||r*c>10000||!Number.isInteger(r)||!Number.isInteger(c)||f>3||(!e.hasAttribute('mmedtypeflags')&&bits===16)||n(e.getAttribute('mmedmajorstridebits'))!==0||n(e.getAttribute('mmedminorstridebits'))!==0||!ab)return;let cat=n(t.querySelector('CATEGORYMEM')?.getAttribute('category'),0);out.push({name:val(t,'title','Table'),desc:val(t,'description'),cat:cats[cat]||tr('ไม่ระบุหมวด','Uncategorized'),a,bits,r,c,f,eq,ab,axes:['x','y'].map(k=>{let e=axis(t,k)?.querySelector('EMBEDDEDDATA');return n(e?.getAttribute('mmedaddress'),-1)})})});return out}
+function value(t,b,i){if(!b||t.a+(i+1)*t.bits/8>b.byteLength)return null;let v=new DataView(b),o=t.a+i*t.bits/8,raw=t.bits===8?(t.f&1?v.getInt8(o):v.getUint8(o)):(t.f&1?v.getInt16(o,!!(t.f&2)):v.getUint16(o,!!(t.f&2)));return raw*t.ab[0]+t.ab[1]}
+function fmt(x){return x==null?'—':Number(x.toFixed(3)).toString()}
+function axisVal(t,k,i,b){let a=tables.find(v=>v.a===t.axes[k]&&v.r*v.c===(k===0?t.c:t.r));return a?fmt(value(a,b,i)):'#'+(i+1)}
+function render(){let t=tables[Number($('tables').value)];$('grid').replaceChildren();$('detail').textContent='';$('draft').textContent='';['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));if(!t||!bin)return;$('desc').textContent=t.desc||tr('นิยามจาก XDF ยังไม่ยืนยันหน้าที่','XDF definition; function not verified');if(t.a+t.r*t.c*t.bits/8>bin.byteLength){$('stat').textContent=tr('ตำแหน่งเกินขนาด BIN','Address outside BIN');return}let diff=0;for(let i=0;i<t.r*t.c;i++){let b=value(t,stock,i);if(b!==null&&b!==value(t,bin,i))diff++}$('stat').textContent=t.r+' × '+t.c+' • 0x'+t.a.toString(16).toUpperCase()+' • '+t.eq+(stock?' • '+diff+' / '+t.r*t.c+' '+tr('ช่องต่าง','different cells'):'');if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('grid').textContent=tr('เลือก BIN อ้างอิงขนาดเท่ากันก่อน','Choose an equal-size reference BIN first');return}let tab=document.createElement('table');tab.style.fontSize=(12*scale)+'px';let head=tab.insertRow();for(let c=-1;c<t.c;c++){let q=document.createElement('th');q.textContent=c<0?'#':axisVal(t,0,c,mode==='reference'?stock:bin);head.append(q)}for(let r=0;r<t.r;r++){let row=tab.insertRow();row.insertCell().textContent=axisVal(t,1,r,mode==='reference'?stock:bin);for(let c=0;c<t.c;c++){let i=r*t.c+c,cell=row.insertCell(),a=value(t,bin,i),b=value(t,stock,i),d=b===null||b===0?null:(a-b)/Math.abs(b)*100;cell.textContent=mode==='delta'?fmt(d)+(d===null?'':'%'):fmt(mode==='reference'?b:a);if(b!==null&&a!==b)cell.classList.add(a>b?'up':'down');if(chosen.has(i))cell.classList.add('selected');cell.onclick=()=>{if(chosen.has(i))chosen.delete(i);else chosen.add(i);cell.classList.toggle('selected',chosen.has(i));$('detail').textContent=tr('เลือก ','Selected ')+chosen.size+' • '+tr('ปัจจุบัน ','Current ')+fmt(a)+' • '+tr('อ้างอิง ','Reference ')+fmt(b)+' • '+tr('ส่วนต่าง ','Delta ')+fmt(d)+'%';$('draft').textContent=''}}}$('grid').append(tab)}
+function options(){let select=$('tables');select.replaceChildren();let groups=new Map();tables.forEach((t,i)=>{if(!groups.has(t.cat)){let g=document.createElement('optgroup');g.label=t.cat;groups.set(t.cat,g);select.append(g)}let o=document.createElement('option');o.textContent=t.name;o.value=i;groups.get(t.cat).append(o)});chosen.clear();render();msg(tr('อ่านตารางที่รองรับได้ ','Supported tables loaded: ')+tables.length+tr(' • เทียบตามตำแหน่งช่อง ไม่ใช่การเทียบแกนที่เปลี่ยนแล้ว',' • Comparison by cell index, not resampled axes'))}
+for(let id of ['bin','stock','xdf'])$(id).onchange=async()=>{let f=$(id).files[0];if(!f)return;try{if(f.size>16*1024*1024)throw Error(tr('ไฟล์ใหญ่เกิน 16 MB','File exceeds 16 MB'));if(id==='xdf'){tables=parse(await f.text());options()}else{let b=await f.arrayBuffer();if(id==='bin')bin=b;else stock=b;chosen.clear();render();msg(f.name+' • '+f.size+' B'+(stock&&bin&&stock.byteLength!==bin.byteLength?' • '+tr('ขนาด BIN ไม่ตรงกัน','BIN size mismatch'):''))}}catch(e){if(id==='xdf'){tables=[];options()}else{if(id==='bin')bin=null;else stock=null;render()}msg(e.message)}};
+$('tables').onchange=()=>{chosen.clear();render()};for(let k of ['current','reference','delta'])$(k).onclick=()=>{mode=k;render()};$('zoomout').onclick=()=>{scale=Math.max(.65,scale-.15);render()};$('zoomin').onclick=()=>{scale=Math.min(2,scale+.15);render()};$('clear').onclick=()=>{chosen.clear();render()};$('preview').onclick=()=>{let t=tables[Number($('tables').value)],p=Number($('pct').value);if(!t||!bin||!chosen.size||!Number.isFinite(p)||Math.abs(p)>100){$('draft').textContent=tr('เลือกช่องและเปอร์เซ็นต์ -100 ถึง 100','Select cells and percentage -100 to 100');return}let v=[...chosen].map(i=>value(t,bin,i)).filter(x=>x!==null);if(!v.length)return;$('draft').textContent=tr('จำลองทางคณิตศาสตร์เท่านั้น ','Math preview only ')+v.length+' '+tr('ช่อง: ','cells: ')+fmt(Math.min(...v))+'–'+fmt(Math.max(...v))+' → '+fmt(Math.min(...v)*(1+p/100))+'–'+fmt(Math.max(...v)*(1+p/100))+tr(' • ไม่บันทึกไฟล์',' • Not saved')};msg(tr('เลือก BIN และ XDF จากไฟล์ในเครื่อง','Select BIN and XDF from local files'));
+</script></body></html>
+"""#
 }

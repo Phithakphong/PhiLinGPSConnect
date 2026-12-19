@@ -1751,6 +1751,26 @@ private struct AFRLabView: View {
             })
         }.frame(height:300).overlay(Rectangle().stroke(accent.opacity(0.5)))
     }
+    func populatedLabel(_ p:AFRProfile)->String {
+        let total=p.rpm.count * p.tps.count
+        return tr("มีข้อมูล","Populated") + " \(seat.afrCells.count)/\(total)"
+    }
+    func openReport(_ u:URL) {
+        let raw=(try? String(contentsOf:u,encoding:.utf8)) ?? ""
+        let lines=raw.components(separatedBy:"\n")
+        let entries=lines.dropFirst().filter { line in
+            let a=line.components(separatedBy:",")
+            return a.count>6 && a[5] != "0"
+        }
+        reportText=lines.prefix(1).joined() + "\n" + entries.joined(separator:"\n")
+    }
+    func saveReport() {
+        do {
+            let u=try seat.saveAFRReport()
+            reportList=seat.afrReports()
+            reportStatus=tr("บันทึกแล้ว: ","Saved: ") + u.lastPathComponent
+        } catch {reportStatus=tr("บันทึกไม่สำเร็จ","Save failed")}
+    }
     @ViewBuilder func reportControls(_ p:AFRProfile)->some View {
                 if seat.simActive {
                     HStack {TextField(tr("AFR เป้าหมายทดสอบ SIM","SIM preview target AFR"),text:$previewInput).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).focused($previewFocus)
@@ -1760,14 +1780,14 @@ private struct AFRLabView: View {
                 }
                 Text(tr("ส้ม = AFR สูงกว่าเป้า • ฟ้า = ต่ำกว่าเป้า • เขียว = ±0.2 • เทา = ไม่มีข้อมูล/เป้าไม่พอ","Orange = above target • cyan = below • green = ±0.2 • gray = missing data/target")).font(.caption)
                 HStack {
-                    Button(tr("บันทึกตาราง AFR","Save AFR table")){do{let u=try seat.saveAFRReport();reportList=seat.afrReports();reportStatus=tr("บันทึกแล้ว: ","Saved: ")+u.lastPathComponent}catch{reportStatus=tr("บันทึกไม่สำเร็จ","Save failed")}}
+                    Button(tr("บันทึกตาราง AFR","Save AFR table")){saveReport()}
                     Button(tr("เปิดตารางที่บันทึก","Saved tables")){reportList=seat.afrReports();reportOpen.toggle()}
-                    Text(tr("มีข้อมูล ","Populated ")+String(seat.afrCells.count)+"/"+String(p.rpm.count*p.tps.count))
+                    Text(populatedLabel(p))
                 }.buttonStyle(.bordered)
                 Text(reportStatus).font(.caption)
                 if reportOpen {
                     ForEach(reportList,id:\.self){u in
-                        HStack {Button(u.lastPathComponent){let raw=(try? String(contentsOf:u,encoding:.utf8)) ?? "";let lines=raw.components(separatedBy:"\n");reportText=lines.prefix(1).joined() + "\n" + lines.dropFirst().filter{line in let a=line.components(separatedBy:",");return a.count>6 && a[5] != "0"}.joined(separator:"\n");};ShareLink(item:u){Text(tr("ส่งออก","Export"))}}
+                        HStack {Button(u.lastPathComponent){openReport(u)};ShareLink(item:u){Text(tr("ส่งออก","Export"))}}
                     }
                     if !reportText.isEmpty {ScrollView([.horizontal,.vertical]){Text(reportText).font(.system(size:11,design:.monospaced)).textSelection(.enabled)}.frame(height:180)}
                 }

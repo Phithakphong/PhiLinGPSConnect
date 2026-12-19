@@ -122,7 +122,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.23", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.24", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -202,6 +202,25 @@ private func vehicleEmoji(_ family: String) -> String {
     if v.contains("forza") || v.contains("adv") || v.contains("pcx") || v.contains("click") || v.contains("giorno") || v.contains("scoopy") { return "🛵" }
     return "🏍️"
 }
+private struct BundledVehiclePhotos: Decodable {
+    let image_map: [String:String]
+    let images: [String:String]
+    static let shared: BundledVehiclePhotos? = Bundle.main.url(forResource:"vehicle_photos",withExtension:"json").flatMap { try? Data(contentsOf:$0) }.flatMap { try? JSONDecoder().decode(BundledVehiclePhotos.self,from:$0) }
+    func photo(_ id:String) -> UIImage? {
+        guard let key=image_map[id],let uri=images[key],let comma=uri.firstIndex(of:","),let data=Data(base64Encoded:String(uri[uri.index(after:comma)...])) else{return nil}
+        return UIImage(data:data)
+    }
+    func inject(_ controller:WKUserContentController) {
+        func add(_ js:String){controller.addUserScript(WKUserScript(source:js,injectionTime:.atDocumentStart,forMainFrameOnly:true))}
+        add("window.philinPhotoMap={};window.philinPhotoImages={};")
+        if let data=try? JSONEncoder().encode(image_map),let json=String(data:data,encoding:.utf8){add("window.philinPhotoMap="+json+";")}
+        for (key,uri) in images {
+            if let data=try? JSONEncoder().encode([key:uri]),let json=String(data:data,encoding:.utf8) {
+                add("Object.assign(window.philinPhotoImages,"+json+");")
+            }
+        }
+    }
+}
 private struct VehicleThumb: View {
     let model: ECUModelInfo
     let primary: Color
@@ -212,9 +231,14 @@ private struct VehicleThumb: View {
             RoundedRectangle(cornerRadius: 12).stroke(primary.opacity(0.55), lineWidth: 1)
             HStack(spacing: 12) {
                 ZStack {
-                    Circle().fill(primary.opacity(0.14))
-                    Text(vehicleEmoji(model.family)).font(.system(size: 34))
-                }.frame(width: 64, height: 64)
+                    if let photo=BundledVehiclePhotos.shared?.photo(model.id) {
+                        Color.white
+                        Image(uiImage:photo).resizable().scaledToFit().padding(3)
+                    } else {
+                        Circle().fill(primary.opacity(0.14))
+                        Text(vehicleEmoji(model.family)).font(.system(size: 34))
+                    }
+                }.frame(width: 76, height: 64).clipShape(RoundedRectangle(cornerRadius:8))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.family).font(.caption).foregroundColor(primary)
                     Text(model.name).font(.subheadline.bold()).foregroundColor(.white).lineLimit(2)
@@ -531,7 +555,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                  } else { ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.23").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.24").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -570,7 +594,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.23").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.24").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -1670,7 +1694,7 @@ private struct PhiLinUpdateCenter: View {
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
         guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.23"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.24"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
         return c.url
     }
     var body: some View {
@@ -1715,14 +1739,13 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
  }
  func makeCoordinator() -> Coordinator { Coordinator() }
  func makeUIView(context: Context) -> WKWebView {
-     let cfg=WKWebViewConfiguration();cfg.userContentController.add(context.coordinator,name:"tuneCloud")
+     let cfg=WKWebViewConfiguration();cfg.userContentController.add(context.coordinator,name:"tuneCloud");BundledVehiclePhotos.shared?.inject(cfg.userContentController)
      let web=WKWebView(frame:.zero,configuration:cfg)
      let models:[ECUModelInfo] = (Bundle.main.url(forResource:"ecu_catalog",withExtension:"json").flatMap{try? Data(contentsOf:$0)}.flatMap{try? JSONDecoder().decode([ECUModelInfo].self,from:$0)}) ?? []
      let slim:[[String:Any]]=models.map{["id":$0.id,"name":$0.name,"family":$0.family,"ecuCode":$0.ecuCode,"hasBin":$0.hasBin,"hasXdf":$0.hasXdf]}
      let data=(try? JSONSerialization.data(withJSONObject:slim)) ?? Data("[]".utf8)
      let pair=Self.saved()
-     let photos=Bundle.main.url(forResource:"vehicle_photos",withExtension:"json").flatMap{try? Data(contentsOf:$0)} ?? Data("{}".utf8)
-     let html=Self.html.replacingOccurrences(of:"__TH__",with:thai ? "true":"false").replacingOccurrences(of:"__MODELS_B64__",with:data.base64EncodedString()).replacingOccurrences(of:"__PHOTOS_B64__",with:photos.base64EncodedString()).replacingOccurrences(of:"__BASE_B64__",with:Data((pair["base"] ?? UserDefaults.standard.string(forKey:"ecuAPIBase") ?? "").utf8).base64EncodedString()).replacingOccurrences(of:"__KEY_B64__",with:Data((pair["key"] ?? "").utf8).base64EncodedString())
+     let html=Self.html.replacingOccurrences(of:"__TH__",with:thai ? "true":"false").replacingOccurrences(of:"__MODELS_B64__",with:data.base64EncodedString()).replacingOccurrences(of:"__BASE_B64__",with:Data((pair["base"] ?? UserDefaults.standard.string(forKey:"ecuAPIBase") ?? "").utf8).base64EncodedString()).replacingOccurrences(of:"__KEY_B64__",with:Data((pair["key"] ?? "").utf8).base64EncodedString())
      web.loadHTMLString(html,baseURL:nil);return web
  }
  static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator){uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneCloud")}
@@ -1742,7 +1765,7 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
 .vehicleSection h3{position:sticky;top:0;z-index:1;background:#101d2d;margin:0 0 5px;padding:6px 2px;font-size:13px;color:#78d7ff;border-bottom:1px solid #31506a}
 .vehicleCards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 .vehicleCard{display:flex;gap:7px;align-items:center;text-align:left;min-height:82px;min-width:0;padding:6px;white-space:normal;overflow:hidden}
-.vehicleCard img,.vehicleFallback{width:37%;height:69px;flex:none;object-fit:contain;background:#eaf1f6;border-radius:6px}
+.vehicleCard img,.vehicleFallback{display:block;width:37%;min-width:60px;height:69px;flex:none;object-fit:contain;background:#eaf1f6;border-radius:6px}
 .vehicleFallback{display:grid;place-items:center;background:#17334a;color:#7dd3fc;font-size:22px}
 .vehicleCard .meta{min-width:0;flex:1}
 .vehicleCard strong,.vehicleCard small{display:block;overflow-wrap:anywhere;line-height:1.3}
@@ -1786,7 +1809,10 @@ $('tables').onchange=()=>{chosen.clear();render()};for(let k of ['current','refe
 
 const decode64=s=>new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0)));
 let modelCatalog=[];try{modelCatalog=JSON.parse(decode64('__MODELS_B64__'))}catch(e){}
-let localPhotoMap={},localVehiclePhotos={};try{let p=JSON.parse(decode64('__PHOTOS_B64__'));localPhotoMap=p.image_map||{};localVehiclePhotos=p.images||{}}catch(e){}
+function bundledVehiclePhoto(id){
+    try{let key=window.philinPhotoMap?.[id],src=window.philinPhotoImages?.[key];if(typeof src==='string'&&src)return src;if(window.PhiLinPhotos)return window.PhiLinPhotos.photo(id)||''}catch(e){}
+    return '';
+}
 let activeModel=null,pickModel=null,cloudFiles=[],cloudBusy=false,cloudCatalogBusy=false,photoMap={},vehiclePhotos={};
 const ct={cloudTitle:tr('เลือกรุ่นรถ / รหัส ECU','Select vehicle / ECU'),cloudBack:tr('เลือกรุ่นอื่น','Other model'),cloudClose:tr('ปิด','Close'),configTitle:tr('ตั้งค่า Cloud','Cloud settings'),connectCloud:tr('เชื่อมต่อ','Connect'),refreshCloud:tr('รีเฟรช','Refresh'),openCloud:tr('เลือกรถ / คลัง Cloud','Vehicle / Cloud library'),activeModel:tr('ยังไม่ได้เลือกรถ','No vehicle selected'),binLabel:'BIN',xdfLabel:'XDF',stockLabel:tr('BIN อ้างอิง (ไม่บังคับ)','Reference BIN (optional)'),loadPair:tr('เปิดตาราง','Open map'),uploadTitle:tr('เพิ่มไฟล์ของรุ่นนี้ขึ้น Cloud','Upload file for this model'),uploadButton:tr('อัปโหลดไฟล์','Upload file'),archiveTitle:tr('นำเข้าคลังเดิม (ZIP)','Import existing archive (ZIP)'),archiveButton:tr('นำเข้าฐานข้อมูล','Import database'),archiveHint:tr('ใช้ ZIP ฐานข้อมูลหรือ ZIP รูปรถที่ได้รับอนุญาต • ไม่เขียนทับคลังเดิม','Authorized database or photo ZIP • No overwrite')};for(const k in ct)$(k).textContent=ct[k];
 $('modelSearch').placeholder=tr('ค้นหาชื่อรถ / ปี / รหัส ECU','Search name / year / ECU');$('familyFilter').setAttribute('aria-label',tr('ตระกูลรถ','Vehicle family'));$('cloudKey').placeholder=tr('รหัส API ส่วนตัว','Private API key');
@@ -1816,8 +1842,8 @@ function drawModels(){
    let cards=document.createElement('div');cards.className='vehicleCards';
    for(const m of ms){
      let b=document.createElement('button');b.className='vehicleCard';b.disabled=cloudBusy;
-     let src=localVehiclePhotos[localPhotoMap[m.id]]||vehiclePhotos[photoMap[m.id]];
-     if(typeof src==='string'&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(src)){let im=document.createElement('img');im.src=src;im.alt=m.name;im.loading='lazy';b.append(im)}
+     let src=bundledVehiclePhoto(m.id)||vehiclePhotos[photoMap[m.id]];
+     if(typeof src==='string'&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(src)){let im=document.createElement('img');im.src=src;im.alt=m.name;im.decoding='async';im.onerror=()=>{let fallback=document.createElement('span');fallback.className='vehicleFallback';fallback.textContent='🏍';fallback.setAttribute('aria-label',tr('ไม่มีรูปประจำรุ่น','No model photo'));im.replaceWith(fallback)};b.append(im)}
      else{let icon=document.createElement('span');icon.className='vehicleFallback';icon.textContent='🏍';icon.setAttribute('aria-label',tr('ไม่มีรูปประจำรุ่น','No model photo'));b.append(icon)}
      let meta=document.createElement('span');meta.className='meta';let title=document.createElement('strong'),sub=document.createElement('small'),badges=document.createElement('span');
      title.textContent=m.name;sub.textContent=m.id+' • '+m.ecuCode;badges.className='badges';badges.textContent='BIN '+(m.hasBin?'✓':'—')+'   XDF '+(m.hasXdf?'✓':'—');meta.append(title,sub,badges);b.append(meta);b.onclick=()=>selectModel(m);cards.append(b)

@@ -12,6 +12,10 @@ targets:
         buildPhase: resources
       - path: vehicle_photos.json
         buildPhase: resources
+      - path: adv160_replay.json
+        buildPhase: resources
+      - path: adv160_reference.json
+        buildPhase: resources
       - path: Assets.xcassets
         buildPhase: resources
     settings:

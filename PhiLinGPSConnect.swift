@@ -122,7 +122,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.28", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.29", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -598,6 +598,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @AppStorage("thai") private var thai = true
     @AppStorage("appTheme") private var appTheme = "purple"
     @State private var page = 0
+    @State private var tuneFocused = false
     func tr(_ th: String, _ en: String) -> String { thai ? th : en }
     private var theme: PhiTheme { phiTheme(appTheme) }
     var accent: Color { theme.primary }
@@ -633,17 +634,19 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                     NativeDash(index: dash, data: direct ? seat.values : live, thai: thai).overlay(alignment: .topLeading) { Button { page = 4 } label: { Image(systemName: "chevron.left").padding(12) } }.onLongPressGesture { page = 4 }
                 } else if page == 8 || page == 9 || page == 10 {
                      VStack(spacing: 0) {
-                         HStack(spacing: 12) {
+                         if !tuneFocused { HStack(spacing: 12) {
                              Button { page = 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }
                              Spacer()
                              Button("TH/EN") { thai.toggle() }
-                         }.font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 4)
-                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)}).id(thai).frame(maxWidth:.infinity,maxHeight:.infinity)
-                     }
+                         }.font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 4) }
+                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on}).id(thai).frame(maxWidth:.infinity,maxHeight:.infinity)
+                     }.padding(.bottom,12).onDisappear{tuneFocused=false}
+                 } else if page == 11 {
+                     AFRLabView(seat:seat,thai:thai,accent:accent,onSearch:{page=9},onHome:{page=0}).padding(.horizontal,8).padding(.bottom,14)
                  } else { ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.28").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.29").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -672,9 +675,11 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                                 HStack { Button { page = 13 } label: { Label(tr("อัปเดตกล่องใต้เบาะ","Seat firmware update"),systemImage:"arrow.down.circle") }.disabled(seat.simActive); Button { page = 14 } label: { Label(tr("บันทึกในโทรศัพท์","Phone recordings"),systemImage:"folder") } }
                             }.padding(10).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
                             Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow) }
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); }
+                            menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow)
                             Text(tr("จูนและไฟล์","Tuning and files")).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("สตูดิโอจูน","Tune Studio"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("สตูดิโอจูน","Tune Studio"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); }
+                            menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
                             menuCard(16, tr("Serial Monitor ใต้เบาะ","Seat Serial Monitor"), "", "terminal", .green)
                             menuCard(15, tr("ศูนย์อัปเดต","Update Center"), "", "arrow.up.circle", accent)
@@ -695,7 +700,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.28").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.29").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -733,13 +738,13 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                             Canvas { ctx,size in let a=seat.samples;guard a.count>1 else{return};var path=Path();for (i,v) in a.enumerated(){let pt=CGPoint(x:Double(i)*size.width/Double(max(1,a.count-1)),y:size.height*(1-min(v/15000,1)));if i==0{path.move(to:pt)}else{path.addLine(to:pt)}};ctx.stroke(path,with:.color(accent),lineWidth:2) }.frame(height:160)
                             AFRGraphView(seat:seat,thai:thai,accent:accent)
                         }
-                        if page == 11 { AFRLabView(seat:seat,thai:thai,accent:accent,onSearch:{page=9}) }
+                        
 
                         if (page == 6 && !direct) { Text(tr("เตรียมเมนูไว้ • ยังไม่เปิดใช้งาน","Coming soon • Not enabled")).foregroundColor(.secondary) }
                         NavPanel(nav: nav, gps: gps, thai: thai).frame(height: page == 1 ? nil : 0).clipped().opacity(page == 1 ? 1 : 0).allowsHitTesting(page == 1).accessibilityHidden(page != 1)
                         if page == 2 && !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
-                    }.padding()
+                    }.padding().padding(.bottom,20)
                 } } }.task(id: "\(page)-\(direct)") {
                     guard !direct && (page == 4 || page == 12) else { return }
                     while !Task.isCancelled {
@@ -1238,6 +1243,8 @@ struct GaugeWeb: UIViewRepresentable {
         let script = "if(typeof show==='function'){show('\(tab)'); if(typeof webEnglish!=='undefined'){webEnglish=\(!thai);applyWebLanguage();} if('\(tab)'==='dashHome' && typeof renderDash==='function'){dashPage=\(dash);renderDash();}}"
         config.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let web = WKWebView(frame: .zero, configuration: config)
+        web.scrollView.pinchGestureRecognizer?.isEnabled=false
+        config.userContentController.addUserScript(WKUserScript(source:"var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';document.head.appendChild(m)}m.content='width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no';document.addEventListener('dblclick',function(e){e.preventDefault()},{passive:false});",injectionTime:.atDocumentEnd,forMainFrameOnly:true))
         web.load(URLRequest(url: URL(string:"http://192.168.4.1/")!, cachePolicy:.reloadIgnoringLocalCacheData))
         return web
     }
@@ -1636,10 +1643,41 @@ private struct AFRGraphView: View {
         }
     }
 }
+private struct AFRGestureSurface:UIViewRepresentable {
+    var onPan:(CGPoint,UIGestureRecognizer.State)->Void
+    var onTap:(CGPoint)->Void
+    var onPinch:(Double,UIGestureRecognizer.State)->Void
+    var selecting:Bool
+    class Coordinator:NSObject,UIGestureRecognizerDelegate {
+        var parent:AFRGestureSurface
+        init(_ parent:AFRGestureSurface){self.parent=parent}
+        @objc func pan(_ g:UIPanGestureRecognizer){guard let view=g.view else{return};let q=g.location(in:view),d=g.translation(in:view);parent.onPan(parent.selecting ? (g.state == .began ? CGPoint(x:q.x-d.x,y:q.y-d.y):q):d,g.state)}
+        @objc func tap(_ g:UITapGestureRecognizer){if let view=g.view{parent.onTap(g.location(in:view))}}
+        @objc func pinch(_ g:UIPinchGestureRecognizer){parent.onPinch(Double(g.scale),g.state)}
+        func gestureRecognizer(_ gestureRecognizer:UIGestureRecognizer,shouldRecognizeSimultaneouslyWith otherGestureRecognizer:UIGestureRecognizer)->Bool {true}
+    }
+    func makeCoordinator()->Coordinator{Coordinator(self)}
+    func makeUIView(context:Context)->UIView{
+        let v=UIView();v.backgroundColor = .clear;v.isMultipleTouchEnabled=true
+        let pan=UIPanGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.pan(_:)));pan.maximumNumberOfTouches=1;pan.delegate=context.coordinator
+        let pinch=UIPinchGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.pinch(_:)));pinch.delegate=context.coordinator
+        let tap=UITapGestureRecognizer(target:context.coordinator,action:#selector(Coordinator.tap(_:)));tap.require(toFail:pan);tap.require(toFail:pinch)
+        v.addGestureRecognizer(pan);v.addGestureRecognizer(pinch);v.addGestureRecognizer(tap);return v
+    }
+    func updateUIView(_ uiView:UIView,context:Context){context.coordinator.parent=self}
+}
 private struct AFRLabView: View {
     @ObservedObject var seat: SeatDirect
     let thai: Bool; let accent: Color
     let onSearch:()->Void
+    let onHome:()->Void
+    @State private var full=false
+    @State private var advanced=false
+    @State private var editOpen=false
+    @State private var rangeKeys:Set<Int>=[]
+    @State private var pinchBase:Double?=nil
+    @State private var rangeBase:Set<Int>=[]
+    @State private var rangeStart:Int?=nil
     @State private var reference=""
     @State private var phaseFilter=0
     @State private var mapTab=0
@@ -1672,7 +1710,7 @@ private struct AFRLabView: View {
     func saveTarget(_ key:Int) {
         let raw=targetInput.trimmingCharacters(in:.whitespacesAndNewlines).replacingOccurrences(of:",",with:".")
         guard let v=Double(raw),v.isFinite,(8...25).contains(v) else{targetError=true;return}
-        seat.afrTargets[key]=v;targetError=false;targetFocused=false
+        for k in (rangeKeys.isEmpty ? Set([key]):rangeKeys) {seat.afrTargets[k]=v};targetError=false;targetFocused=false
     }
     func cellView(_ key:Int)->some View {
         let c=seat.phaseCell(key,phaseFilter)
@@ -1693,7 +1731,7 @@ private struct AFRLabView: View {
             Text(binLabel(key)).font(.subheadline)
             Text(tr("AFR เฉลี่ย (ประมาณ): ","Mean AFR (estimated): ")+number(c.mean)+"  |  "+tr("เฟรม: ","Frames: ")+String(c.count)).monospacedDigit()
             Text(tr("เป้าหมาย: ","Target: ")+number(target)+"  |  Δ "+number(c.mean.flatMap{m in target.map{m-$0}})).monospacedDigit()
-            HStack { TextField(tr("ตั้ง AFR เป้าหมายช่องนี้","Set cell AFR target"),text:$targetInput).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).focused($targetFocused);Button(tr("บันทึก","Save")){saveTarget(key)}.buttonStyle(.bordered);Button(tr("ล้าง","Clear")){seat.afrTargets.removeValue(forKey:key);targetInput="";targetError=false;targetFocused=false}.buttonStyle(.bordered) }
+            HStack { TextField(tr("ตั้ง AFR เป้าหมายช่องนี้","Set cell AFR target"),text:$targetInput).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).focused($targetFocused);Button(tr("บันทึก","Save")){saveTarget(key)}.buttonStyle(.bordered);Button(tr("ล้าง","Clear")){for k in (rangeKeys.isEmpty ? Set([key]):rangeKeys) {seat.afrTargets.removeValue(forKey:k)};targetInput="";targetError=false;targetFocused=false}.buttonStyle(.bordered) }
             if targetError {Text(tr("กรอกตัวเลข 8–25 (ช่วงรับค่า ไม่ใช่ช่วงแนะนำ)","Enter 8–25 (input range, not a recommendation)")).font(.caption).foregroundColor(.yellow)}
             let steady=seat.phaseCell(key,1)
             Text(tr("ช่วงนิ่ง: ","Steady: ")+String(steady.count)+tr(" เฟรม • SD "," frames • SD ")+number(steady.deviation)).font(.caption)
@@ -1718,9 +1756,9 @@ private struct AFRLabView: View {
     func availableMaps(_ p:AFRProfile)->[AFRProfile.FileMap] { (p.fileMaps ?? []).filter{$0.kind == (mapTab==3 ? "fuel":"ignition")} }
     func table(_ p:AFRProfile)->some View {
         GeometryReader { geo in
-            let scale=fit ? min(geo.size.width/(84+96*Double(p.tps.count)),geo.size.height/(32+64*Double(p.rpm.count))) : zoom
+            let scale=max(0.05,fit ? min(geo.size.width/(84+96*Double(p.tps.count)),max(1,geo.size.height-18)/(32+64*Double(p.rpm.count))) : zoom)
             let w=96*scale,h=64*scale,left=84*scale,top=32*scale
-            let maxX=max(0,left+w*Double(p.tps.count)-geo.size.width),maxY=max(0,top+h*Double(p.rpm.count)-geo.size.height)
+            let maxX=max(0,left+w*Double(p.tps.count)-geo.size.width),maxY=max(0,top+h*Double(p.rpm.count)+18-geo.size.height)
             let ox=min(max(0,offset.width),maxX),oy=min(max(0,offset.height),maxY)
             Canvas { ctx,size in
                 func rect(_ x:Double,_ y:Double,_ w:Double,_ h:Double,_ color:Color) {ctx.fill(Path(CGRect(x:x,y:y,width:w,height:h)),with:.color(color))}
@@ -1737,21 +1775,51 @@ private struct AFRLabView: View {
                         if let v=seat.previewDelta(k,phaseFilter) {color=v>0.2 ? .orange:v < -0.2 ? .cyan:.green}
                         if mapTab==0 && seat.simActive {hint=cell.count==0 ? "—":(seat.previewDelta(k,phaseFilter)==nil ? tr("ตั้งเป้า SIM","SIM target") : "SIM")}
                         if mapTab>=3 || mapTab==1 {color=accent}
-                        rect(x+scale,y+scale,w-2*scale,h-2*scale,mapTab==0 ? color.opacity(active==k || selectedKey==k ? 0.65:0.30) : (active==k || selectedKey==k ? accent.opacity(0.35):Color(red:0.09,green:0.14,blue:0.20)))
-                        text(value,x+w/2,y+h*0.27,17,.white);if scale>=0.45 {text(hint,x+w/2,y+h*0.56,9,color);if mapTab==0 {text(String(cell.count),x+w/2,y+h*0.82,10,.gray)}}
+                        rect(x+scale,y+scale,w-2*scale,h-2*scale,mapTab==0 ? color.opacity(active==k || rangeKeys.contains(k) ? 0.65:0.30) : (active==k || rangeKeys.contains(k) ? accent.opacity(0.35):Color(red:0.09,green:0.14,blue:0.20)))
+                        text(value,x+w/2,y+h*(mapTab==0 ? 0.37:0.5),17,mapTab==1 && seat.afrTargets[k] != nil ? .red:.white);if scale>=0.35 && mapTab==0 {text(String(cell.count),x+w/2,y+h*0.76,10,.gray)};if rangeKeys.contains(k) {ctx.stroke(Path(CGRect(x:x+scale,y:y+scale,width:w-2*scale,height:h-2*scale)),with:.color(.white),lineWidth:max(1,scale))}
                     }
                 }
                 rect(0,0,size.width,top,Color(red:0.12,green:0.19,blue:0.27));rect(0,0,left,size.height,Color(red:0.12,green:0.19,blue:0.27))
                 for r in p.rpm.indices {let y=top+Double(r)*h-oy+h/2;if y>=top && y<size.height {text(p.rpmLabel(r),left/2,y,12,accent)}}
                 for c in p.tps.indices {let x=left+Double(c)*w-ox+w/2;if x>=left && x<size.width {text(p.tpsLabel(c),x,top/2,12,accent)}}
                 rect(0,0,left,top,Color(red:0.12,green:0.19,blue:0.27));text("RPM/TPS",left/2,top/2,11,accent)
-            }.contentShape(Rectangle()).clipped().highPriorityGesture(DragGesture(minimumDistance:0).onChanged { v in
-                if mode==0 { if dragStart==nil {dragStart=CGSize(width:ox,height:oy)};if let base=dragStart {offset=CGSize(width:min(max(0,base.width-v.translation.width),maxX),height:min(max(0,base.height-v.translation.height),maxY))} }
-            }.onEnded { v in
-                defer {dragStart=nil};guard mode==2,scale>=0.5,abs(v.translation.width)<8,abs(v.translation.height)<8,v.location.x>=left,v.location.y>=top else{return};let r=Int((v.location.y-top+oy)/h),c=Int((v.location.x-left+ox)/w);if p.rpm.indices.contains(r)&&p.tps.indices.contains(c){choose(r*p.tps.count+c)}
-            })
-        }.frame(height:300).overlay(Rectangle().stroke(accent.opacity(0.5)))
+            }.contentShape(Rectangle()).clipped()
+            .overlay {
+                AFRGestureSurface(onPan:{point,state in
+                    guard pinchBase==nil else{return}
+                    func cell(_ q:CGPoint)->Int? {
+                        guard q.x>=left,q.y>=top else{return nil}
+                        let r=Int((q.y-top+oy)/h),c=Int((q.x-left+ox)/w)
+                        return p.rpm.indices.contains(r) && p.tps.indices.contains(c) ? r*p.tps.count+c:nil
+                    }
+                    if state == .began {dragStart=CGSize(width:ox,height:oy);rangeBase=rangeKeys;rangeStart=cell(point)}
+                    if mode != 2 {
+                        if state == .began {return}
+                        if let base=dragStart {offset=CGSize(width:min(max(0,base.width-point.x),maxX),height:min(max(0,base.height-point.y),maxY))}
+                    } else if let first=rangeStart,let last=cell(point) {
+                        let cols=p.tps.count
+                        let loR=min(first/cols,last/cols),hiR=max(first/cols,last/cols),loC=min(first%cols,last%cols),hiC=max(first%cols,last%cols)
+                        var keys=rangeBase
+                        for r in loR...hiR {for c in loC...hiC {let k=r*cols+c;if rangeBase.contains(first){keys.remove(k)}else{keys.insert(k)}}}
+                        rangeKeys=keys;choose(last)
+                    }
+                    if state == .ended || state == .cancelled {dragStart=nil;rangeStart=nil}
+                },onTap:{point in
+                    guard mode==2,point.x>=left,point.y>=top else{return}
+                    let r=Int((point.y-top+oy)/h),c=Int((point.x-left+ox)/w)
+                    guard p.rpm.indices.contains(r),p.tps.indices.contains(c) else{return}
+                    let k=r*p.tps.count+c
+                    if rangeKeys.contains(k){rangeKeys.remove(k)}else{rangeKeys.insert(k)}
+                    choose(k)
+                },onPinch:{factor,state in
+                    if state == .began {pinchBase=scale;dragStart=nil;rangeStart=nil}
+                    if let base=pinchBase {fit=false;zoom=min(2,max(0.08,base*factor))}
+                    if state == .ended || state == .cancelled {pinchBase=nil}
+                },selecting:mode==2)
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).overlay(Rectangle().stroke(accent.opacity(0.5)))
     }
+
     func populatedLabel(_ p:AFRProfile)->String {
         let total=p.rpm.count * p.tps.count
         return tr("มีข้อมูล","Populated") + " \(seat.afrCells.count)/\(total)"
@@ -1793,24 +1861,49 @@ private struct AFRLabView: View {
                     if !reportText.isEmpty {ScrollView([.horizontal,.vertical]){Text(reportText).font(.system(size:11,design:.monospaced)).textSelection(.enabled)}.frame(height:180)}
                 }
     }
+    @ViewBuilder func compactControls(_ p:AFRProfile)->some View {
+                HStack(spacing:8) {
+                    Picker(tr("ตาราง","Table"),selection:$mapTab) {Text("AFR").tag(0);Text(tr("เป้าหมาย","Target")).tag(1);Text(tr("น้ำมัน %","Fuel %")).tag(2);Text(tr("น้ำมัน","Fuel map")).tag(3);Text(tr("ไฟ","Ignition")).tag(4)}.pickerStyle(.menu).onChange(of:mapTab){_ in mapChoice=0;rangeKeys=[]}
+                    if mapTab>=3 {let maps=availableMaps(p);if !maps.isEmpty {Picker(tr("ตาราง","Map"),selection:$mapChoice){ForEach(maps.indices,id:\.self){i in Text(maps[i].name).tag(i)}}.pickerStyle(.menu)}}
+                    Picker(tr("ช่วง","Phase"),selection:$phaseFilter){Text(tr("ทั้งหมด","All")).tag(0);Text(tr("นิ่ง","Steady")).tag(1);Text(tr("เปิด","Opening")).tag(2);Text(tr("ถอน","Closing")).tag(3);Text(tr("ไม่แน่ชัด","Uncertain")).tag(4)}.pickerStyle(.menu)
+                    Spacer(minLength:0)
+                    Text(populatedLabel(p)).font(.caption2).lineLimit(1)
+                    Button(tr("บันทึก","Save")){saveReport()}
+                    Button(tr("ไฟล์","Files")){advanced=true;reportList=seat.afrReports();reportOpen=true}
+                }.font(.caption).buttonStyle(.bordered)
+                HStack(spacing:6) {
+                    Picker(tr("โหมด","Mode"),selection:$mode){Text(tr("เลื่อน","Pan")).tag(0);Text(tr("เลือกช่วง","Select")).tag(2)}.pickerStyle(.segmented).frame(maxWidth:155)
+                    Button(full ? tr("ออกเต็มจอ","Exit full") : tr("พอดีจอ","Fit")){full.toggle();if full {fit=true;offset = .zero}}
+                    Button("100%"){fit=false;zoom=1;offset = .zero}
+                    Slider(value:Binding(get:{zoom},set:{fit=false;zoom=$0}),in:0.08...2)
+                    Text(fit ? tr("พอดี","Fit") : "\(Int(zoom*100))%").font(.caption2)
+                    Button(tr("แก้ ","Edit ")+String(rangeKeys.count)){if let k=rangeKeys.first {choose(k);editOpen=true}}.disabled(rangeKeys.isEmpty)
+                    Button(tr("ล้าง","Clear")){rangeKeys=[];selectedKey=nil}
+                }.font(.caption).buttonStyle(.bordered)
+    }
     var body: some View {
-        VStack(alignment:.leading,spacing:12) {
-            Text(tr("วิเคราะห์ AFR • Smart Tuning Advisor","AFR analysis • Smart Tuning Advisor")).font(.headline).foregroundColor(accent)
-            Text(tr("แตะช่องเพื่อตั้งเป้าหมายและดูคำแนะนำ • AFR/TPS ประมาณ • อย่างน้อย 10 เฟรม • แถบเปรียบเทียบ ±0.2 ไม่ใช่ความแม่นยำ","Tap a cell for target and advice • AFR/TPS estimated • minimum 10 frames • ±0.2 comparison band, not accuracy")).font(.caption)
-            Text(seat.label(thai)).foregroundColor(.secondary)
+        VStack(alignment:.leading,spacing:5) {
+            if !full {
+                HStack {
+                    Button(action:onHome){Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left")}
+                    Spacer()
+                    Text(seat.simActive ? "SIM • AFR*" : "AFR*").foregroundColor(.orange)
+                    Text(seat.label(thai)).foregroundColor(.secondary).lineLimit(1)
+                    Spacer()
+                    Button(tr("รายละเอียด","Details")){advanced=true}
+                }.font(.caption)
+            }
             if let p=seat.afrProfile {
-                Text(p.name).font(.headline).foregroundColor(accent)
-                Picker(tr("ตาราง","Table"),selection:$mapTab) {Text("AFR").tag(0);Text(tr("AFR เป้าหมาย","Target AFR")).tag(1);Text(tr("น้ำมัน %","Fuel correction")).tag(2);Text(tr("ตารางน้ำมัน","Fuel Map")).tag(3);Text(tr("ตารางไฟ","Ignition Map")).tag(4)}.pickerStyle(.menu).onChange(of:mapTab){_ in mapChoice=0}
-                if mapTab>=3 {let maps=availableMaps(p);if maps.isEmpty {Text(tr("ไม่มีตารางที่อ่านได้","No supported map")).foregroundColor(.yellow)} else {Picker(tr("เลือกตารางในไฟล์","Select file map"),selection:$mapChoice){ForEach(maps.indices,id:\.self){i in Text(maps[i].name+" • "+maps[i].formula).tag(i)}};Text(tr("ค่าตามสูตร XDF • หน่วย/เงื่อนไขจริงยังไม่ยืนยัน","XDF-scaled values • actual units/conditions unverified")).font(.caption)}}
-                Text(tr("เป้าหมายกรอกเอง • % น้ำมันใช้เฉพาะช่วงนิ่ง ≥10 เฟรม, SD ≤0.5 • ยืนยันด้วย Wideband ก่อนจูน","User-entered targets • fuel % uses steady ≥10 frames, SD ≤0.5 • verify with wideband before tuning")).font(.caption)
-                Picker(tr("ช่วงการทำงาน","Phase"),selection:$phaseFilter){Text(tr("ทั้งหมด","All")).tag(0);Text(tr("นิ่ง","Steady")).tag(1);Text(tr("เปิดคันเร่ง","Opening")).tag(2);Text(tr("ถอนคันเร่ง","Closing")).tag(3);Text(tr("ไม่แน่ชัด","Uncertain")).tag(4)}.pickerStyle(.menu)
-                Picker(tr("โหมด","Mode"),selection:$mode){Text(tr("เลื่อน","Pan")).tag(0);Text(tr("ซูม","Zoom")).tag(1);Text(tr("เลือกช่อง","Select")).tag(2)}.pickerStyle(.segmented)
-                HStack {Button(tr("พอดีจอ","Fit")){fit=true;offset = .zero};Button("100%"){fit=false;zoom=1;offset = .zero};if mode==1 {Slider(value:$zoom,in:0.5...2,step:0.05).onChange(of:zoom){_ in fit=false};Text(fit ? tr("พอดีจอ","Fit") : "\(Int(zoom*100))%")}}
-                reportControls(p)
+                compactControls(p)
                 table(p)
-
-            } else { Text(tr("รอรหัส ECU ที่ยืนยันจากกล่อง • หรือเลือกจากคลังรถ","Waiting for verified ECU ID • or search vehicle library")).foregroundColor(.yellow);Button(tr("ค้นหาในคลังรถ","Search vehicle library")){onSearch()} }
-            if let key=selectedKey,let p=seat.afrProfile,key>=0,key<p.rpm.count*p.tps.count { detail(key) }
+                HStack(spacing:8){Text(tr("AFR ประมาณ • ยืนยัน Wideband","Estimated AFR • verify wideband")).foregroundColor(.orange);Spacer();Text(tr("ส้ม ↑","Orange ↑")).foregroundColor(.orange);Text(tr("ฟ้า ↓","Cyan ↓")).foregroundColor(.cyan);Text(tr("เขียว ≈","Green ≈")).foregroundColor(.green);Text(tr("เทา —","Gray —")).foregroundColor(.gray)}.font(.caption2).lineLimit(1)
+                if !reportStatus.isEmpty {Text(reportStatus).font(.caption2).lineLimit(1)}
+            } else {
+                Text(tr("รอรหัส ECU หรือค้นหารถ","Waiting for ECU ID or choose vehicle")).foregroundColor(.yellow)
+                Button(tr("ค้นหาในคลังรถ","Search library")){onSearch()};Spacer()
+            }
+        }.padding(.top,4).sheet(isPresented:$editOpen){ScrollView {if let k=selectedKey {Text(tr("เลือก ","Selected ")+String(rangeKeys.count)).font(.headline);detail(k)}}.padding()}
+        .sheet(isPresented:$advanced){ScrollView {VStack(alignment:.leading,spacing:10){Button(tr("ปิด","Close")){advanced=false};if let p=seat.afrProfile {reportControls(p)}
             AFRGraphView(seat:seat,thai:thai,accent:accent)
             Text(tr("เปรียบเทียบกับ Wideband ภายนอก","External wideband comparison")).font(.headline).foregroundColor(accent)
             Text(tr("กรอกค่าอ้างอิงจากเครื่องมือภายนอกที่ใช้สเกล AFR เดียวกัน เฉพาะช่วงคงที่โดยผู้ช่วย/บนแท่นทดสอบ ห้ามกดมือถือขณะขับ • ไม่ซิงก์เวลาอัตโนมัติ","Enter external reference on the same AFR scale at steady state with an assistant/on a test bench. Never operate while riding. Not time-synchronized.")).font(.caption)
@@ -1821,7 +1914,9 @@ private struct AFRLabView: View {
             Text(seat.compareMessage).font(.caption)
             Text(tr("ส่งออก CSV จากเมนูบันทึกในโทรศัพท์ • ผลเปรียบเทียบยังไม่ใช่การรับรอง ±0.2","Export CSV in phone recordings • Comparison does not certify ±0.2")).font(.caption)
             Button(tr("ล้างตารางและเริ่มชุดทดสอบใหม่","Reset table and start new test")){reset=true}.buttonStyle(.bordered)
-        }.onAppear { if let u=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json"),let data=try? Data(contentsOf:u),let models=try? JSONDecoder().decode([ECUModelInfo].self,from:data) { profiles=models.flatMap{$0.afrProfiles ?? []} } }.tint(accent).alert(tr("เริ่มชุดใหม่? ไฟล์ CSV เดิมยังอยู่","Start new test? Existing CSV remains"),isPresented:$reset){Button(tr("เริ่มใหม่","Reset"),role:.destructive){seat.clearAFR();selectedKey=nil;targetInput="";targetError=false};Button(tr("ยกเลิก","Cancel"),role:.cancel){}}
+
+        }.padding()}}
+        .onAppear { if let u=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json"),let data=try? Data(contentsOf:u),let models=try? JSONDecoder().decode([ECUModelInfo].self,from:data) { profiles=models.flatMap{$0.afrProfiles ?? []} } }.tint(accent).alert(tr("เริ่มชุดใหม่? ไฟล์ CSV เดิมยังอยู่","Start new test? Existing CSV remains"),isPresented:$reset){Button(tr("เริ่มใหม่","Reset"),role:.destructive){seat.clearAFR();rangeKeys=[];selectedKey=nil;targetInput="";targetError=false};Button(tr("ยกเลิก","Cancel"),role:.cancel){}}
     }
 }
 
@@ -1835,7 +1930,7 @@ private struct PhiLinUpdateCenter: View {
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
         guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.28"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.29"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
         return c.url
     }
     var body: some View {
@@ -1856,6 +1951,7 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
  var browse:Bool=false
  var profileID:String=""
  var onPair:(AFRProfile)->Void={_ in}
+ var onFocus:(Bool)->Void={_ in}
  private static let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"PhiLin.Tune.Cloud",kSecAttrAccount as String:"v1"]
  static func saved() -> [String:String] {
     var q=query
@@ -1877,7 +1973,8 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
  }
  final class Coordinator: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
      var onPair:(AFRProfile)->Void
-     init(_ onPair:@escaping (AFRProfile)->Void){self.onPair=onPair}
+     var onFocus:(Bool)->Void
+     init(_ onPair:@escaping (AFRProfile)->Void,_ onFocus:@escaping (Bool)->Void){self.onPair=onPair;self.onFocus=onFocus}
      func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,replyHandler:@escaping (Any?,String?)->Void){
          guard message.frameInfo.isMainFrame,let value=message.body as? String else{replyHandler(nil,"Invalid request");return}
          if message.name=="offlinePair" {
@@ -1900,20 +1997,21 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
          replyHandler(false,nil)
      }
      func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+         if message.name=="tuneFocus",message.frameInfo.isMainFrame {onFocus((message.body as? String)=="1");return}
          guard message.name == "tuneCloud", let v = message.body as? [String:String], let base=v["base"], let key=v["key"], let u=URL(string:base), u.scheme=="https",u.host != nil else { return }
          guard message.frameInfo.isMainFrame else {return}
          if !PhiLinTuneStudioWeb.persist(["base":base,"key":key]) {message.webView?.evaluateJavaScript("storageError()", completionHandler:nil)}
      }
  }
- func makeCoordinator() -> Coordinator { Coordinator(onPair) }
+ func makeCoordinator() -> Coordinator { Coordinator(onPair,onFocus) }
  func makeUIView(context: Context) -> WKWebView {
-     let cfg=WKWebViewConfiguration();cfg.userContentController.add(context.coordinator,name:"tuneCloud");for name in ["offlinePair","selectPair","tuneDraft"]{cfg.userContentController.addScriptMessageHandler(context.coordinator,contentWorld:.page,name:name)};BundledVehiclePhotos.shared?.inject(cfg.userContentController)
+     let cfg=WKWebViewConfiguration();cfg.userContentController.add(context.coordinator,name:"tuneCloud");cfg.userContentController.add(context.coordinator,name:"tuneFocus");for name in ["offlinePair","selectPair","tuneDraft"]{cfg.userContentController.addScriptMessageHandler(context.coordinator,contentWorld:.page,name:name)};BundledVehiclePhotos.shared?.inject(cfg.userContentController)
      if autoADV,let u=Bundle.main.url(forResource:"adv160_reference",withExtension:"json"),let d=try? Data(contentsOf:u),let ref=try? JSONDecoder().decode([String:String].self,from:d) {
          func inject(_ js:String){cfg.userContentController.addUserScript(WKUserScript(source:js,injectionTime:.atDocumentStart,forMainFrameOnly:true))}
          inject("window.advRef={bin:'',xdf:''};")
          for name in ["bin","xdf"] {if let val=ref[name] {let chars=Array(val);for start in stride(from:0,to:chars.count,by:24000){let chunk=String(chars[start..<min(start+24000,chars.count)]);inject("window.advRef."+name+"+='"+chunk+"';")}}}
      }
-     let web=WKWebView(frame:.zero,configuration:cfg)
+     let web=WKWebView(frame:.zero,configuration:cfg);web.scrollView.pinchGestureRecognizer?.isEnabled=false;web.scrollView.bounces=false
      let models:[ECUModelInfo] = (Bundle.main.url(forResource:"ecu_catalog",withExtension:"json").flatMap{try? Data(contentsOf:$0)}.flatMap{try? JSONDecoder().decode([ECUModelInfo].self,from:$0)}) ?? []
      let slim:[[String:Any]]=models.map{["id":$0.id,"name":$0.name,"family":$0.family,"ecuCode":$0.ecuCode,"hasBin":$0.hasBin,"hasXdf":$0.hasXdf,"pairs":($0.afrProfiles ?? []).map{p in ["id":p.id,"binSHA":p.binSHA,"xdfSHA":p.xdfSHA,"binName":p.binName,"xdfName":p.xdfName]}]}
      let data=(try? JSONSerialization.data(withJSONObject:slim)) ?? Data("[]".utf8)
@@ -1921,10 +2019,10 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
      let html=Self.html.replacingOccurrences(of:"__TH__",with:thai ? "true":"false").replacingOccurrences(of:"__AUTO_ADV__",with:autoADV ? "true":"false").replacingOccurrences(of:"__BROWSE__",with:browse ? "true":"false").replacingOccurrences(of:"__PROFILE_B64__",with:Data(profileID.utf8).base64EncodedString()).replacingOccurrences(of:"__MODELS_B64__",with:data.base64EncodedString()).replacingOccurrences(of:"__BASE_B64__",with:Data((pair["base"] ?? UserDefaults.standard.string(forKey:"ecuAPIBase") ?? "").utf8).base64EncodedString()).replacingOccurrences(of:"__KEY_B64__",with:Data((pair["key"] ?? "").utf8).base64EncodedString())
      web.loadHTMLString(html,baseURL:nil);return web
  }
- static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator){uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneCloud");for name in ["offlinePair","selectPair","tuneDraft"]{uiView.configuration.userContentController.removeScriptMessageHandler(forName:name,contentWorld:.page)}}
+ static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator){uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneCloud");uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneFocus");for name in ["offlinePair","selectPair","tuneDraft"]{uiView.configuration.userContentController.removeScriptMessageHandler(forName:name,contentWorld:.page)}}
  func updateUIView(_ uiView: WKWebView, context: Context) {}
  private static let html = #"""
-<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https:; img-src data:; base-uri 'none'; form-action 'none'"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https:; img-src data:; base-uri 'none'; form-action 'none'"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><style>
 *{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden}body{display:flex;flex-direction:column;gap:3px;background:#07101d;color:#edf5ff;font:12px -apple-system,BlinkMacSystemFont,Roboto,sans-serif;padding:4px}header{display:flex;align-items:center;justify-content:space-between;gap:6px;color:#6ed7ff;min-height:20px}header strong{font-size:15px;font-style:italic}small,p{color:#a6bed3;margin:0}#offline{font-size:10px;color:#f7ce83}#filePanel{border:1px solid #254664;border-radius:5px;background:#101e31;padding:3px 6px}summary{cursor:pointer;color:#bce7ff;font-weight:700}.inputs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin-top:4px}label{display:block;color:#a5b6ca;font-size:10px}input,select,button{font:inherit;color:#eef7ff;background:linear-gradient(#1c3652,#0d2035);border:1px solid #3e78a4;border-radius:5px;padding:5px;min-width:0;min-height:28px}input[type=file]{width:100%;font-size:10px}button{cursor:pointer;white-space:nowrap}button.active{background:#075ed2;border-color:#66d8ff}#preview{background:#075a89}#tables{flex:1;width:100%;font-weight:700}#notice{color:#f8cb84;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row{display:flex;gap:4px;align-items:center;flex:none;overflow-x:auto}.row button{flex:0 0 auto}#pct{width:62px;flex:none}#desc,#stat,#detail,#draft{font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#stat{color:#7dd3fc}#draft{color:#ffdc88}#grid{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;border:1px solid #3084c6;border-radius:4px;touch-action:pan-x pan-y;color:#a9c2dc;background:#091725}table{border-collapse:separate;border-spacing:1px;font-variant-numeric:tabular-nums;white-space:nowrap;width:max-content;min-width:100%}th,td{text-align:center;padding:1px 4px;min-width:var(--cellw,44px);height:var(--cellh,23px);line-height:1.1}th{background:#1b344d;position:sticky;top:0;z-index:2;color:#d4eaff}th:first-child,td:first-child{position:sticky;left:0;z-index:1;background:#152a40;font-weight:700}th:first-child{z-index:3}td{background:#1a2a3f;cursor:pointer;color:#fff;font-weight:600}.up{color:#ffc0a9;background:#792b36}.down{color:#c1eaff;background:#17577d}.selected{outline:2px solid #fff;outline-offset:-2px;box-shadow:inset 0 0 0 4px #07101d}#lock{color:#ffd17c;font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.hidden{display:none}
 #filePanel{display:none}#activeModel{flex:1;color:#d6ebff;text-align:left;overflow:hidden;text-overflow:ellipsis}#cloudModal{position:fixed;inset:0;z-index:20;background:#000a;display:flex;align-items:center;justify-content:center;padding:6px}#cloudModal.hidden{display:none}.cloudPanel{width:min(780px,100%);height:min(96%,520px);display:flex;flex-direction:column;gap:5px;background:#101d2d;border:1px solid #4399cf;border-radius:10px;padding:9px;overflow:auto}.cloudPanel h2{font-size:17px;margin:0;color:#7dd3fc}.cloudPanel .row{overflow:visible;flex-wrap:wrap}.cloudPanel input[type=search],.cloudPanel input[type=url],.cloudPanel input[type=password]{flex:1;min-width:120px}.modelList{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:5px;overflow:auto;min-height:60px;flex:1}.modelList button{text-align:left;white-space:normal;min-height:48px}.modelList small{display:block;margin-top:3px}.cloudPanel select{max-width:100%;width:100%}.cloudPanel details{border:1px solid #31506a;padding:5px;border-radius:6px}.cloudPanel #cloudStatus{color:#ffd28a;white-space:normal;font-size:12px}#modelDetail{overflow:auto;min-height:0}#modelDetail.hidden,#modelList.hidden{display:none}#cloudConfig label{margin-top:3px}#cloudModal button:disabled{opacity:.45}
 #modelList{display:block;overflow-y:auto;flex:1;min-height:64px;scroll-behavior:smooth}
@@ -1958,10 +2056,10 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
 #flashPanel .flashWarn{color:#f7ce83;font-size:12px}
 #flashPanel button:disabled{opacity:.45}
 [hidden]{display:none!important}body{gap:3px;padding:4px;font-size:11px;-webkit-text-size-adjust:100%;text-size-adjust:100%}body>header{min-height:20px}header strong{font-size:12px}body>.row{gap:3px}body>.row button,body>.row select,body>.row input,header button{min-height:25px;padding:3px 5px;font-size:11px}#tables{font-size:12px;min-width:90px}#stat,#detail,#draft{font-size:10px;line-height:1.2}#detail:empty,#draft:empty,#stat:empty{display:none}#grid table{min-width:0}#grid th,#grid td{padding:0 2px}#grid{min-height:0}#zoomRange{min-width:55px;max-width:130px;flex:1;padding:0;accent-color:#36c9f0}#zoomLabel{min-width:34px;text-align:center}#lock{font-size:9px}#modelRow #activeModel{display:none}#modelRow{position:absolute;right:4px;top:4px;display:none}#openCloud{font-size:11px}#grid.zooming{touch-action:none}#grid.selecting{touch-action:none}#grid td.selected{outline-offset:-2px}#selectMode.active,#panMode.active,#zoomMode.active{background:#075ed2}
-.draftEdit{color:#ff5252!important;text-shadow:0 1px 2px #000;font-weight:800!important}#cloudConfig,#archivePanel,#modelDetail>details,#flashCloud,#flashOpen{display:none!important}#pairChoices button{white-space:normal;text-align:left;width:100%;margin:3px 0}#pairChoices:empty{display:none}#fileChoices[hidden]{display:none!important}</style></head><body><header><strong>PhiLinapp / TUNE STUDIO</strong><button id="flashOpen"></button><button id="lambdaOpen">AFR / λ</button><span id="offline"></span><button id="modelPick"></button></header><div id="modelRow" class="row"><button id="activeModel"></button><button id="openCloud"></button></div>
+.draftEdit{color:#ff5252!important;text-shadow:0 1px 2px #000;font-weight:800!important}#cloudConfig,#archivePanel,#modelDetail>details,#flashCloud,#flashOpen{display:none!important}#pairChoices button{white-space:normal;text-align:left;width:100%;margin:3px 0}#pairChoices:empty{display:none}#fileChoices[hidden]{display:none!important}html,body{touch-action:manipulation;-webkit-user-select:none;user-select:none}input,select{-webkit-user-select:auto;user-select:auto}#grid,#grid.zooming,#grid.selecting{touch-action:none;overscroll-behavior:none;padding-bottom:28px;scroll-padding-bottom:28px}body{padding:4px 5px 12px}#grid table{margin-bottom:4px}body.focusGrid>header,body.focusGrid>#stat,body.focusGrid>#detail,body.focusGrid>#draft{display:none}body.focusGrid>#lock{font-size:9px}body.focusGrid{gap:3px;padding-top:4px}#grid td{touch-action:none}#grid table{table-layout:fixed}body>.row{scrollbar-width:thin} </style></head><body><header><strong>PhiLinapp / TUNE STUDIO</strong><button id="flashOpen"></button><button id="lambdaOpen">AFR / λ</button><span id="offline"></span><button id="modelPick"></button></header><div id="modelRow" class="row"><button id="activeModel"></button><button id="openCloud"></button></div>
 <details id="filePanel" open><summary id="files"></summary><div class="inputs"><label><span id="l1"></span><input id="bin" type="file"></label><label><span id="l2"></span><input id="stock" type="file"></label><label><span id="l3"></span><input id="xdf" type="file"></label></div><p id="notice"></p></details>
 <div class="row"><select id="tables"></select><button id="current"></button><button id="reference"></button><button id="delta"></button></div>
-<div class="row"><button id="panMode"></button><button id="zoomMode"></button><button id="selectMode" class="active"></button><button id="fitGrid"></button><button id="resetGrid">100%</button><input id="zoomRange" type="range" min="15" max="200" value="100" aria-label="Zoom"><span id="zoomLabel">100%</span><input id="pct" type="number" min="-100" max="100" step="0.1" value="0"><button id="minusPct"></button><button id="plusPct"></button><button id="preview"></button><button id="saveDraft"></button><button id="undoDraft"></button><button id="clear"></button></div>
+<div class="row"><button id="panMode"></button><button id="zoomMode"></button><button id="selectMode" class="active"></button><button id="fitGrid"></button><button id="resetGrid">100%</button><input id="zoomRange" type="range" min="8" max="200" value="100" aria-label="Zoom"><span id="zoomLabel">100%</span><input id="pct" type="number" min="-100" max="100" step="0.1" value="0"><button id="minusPct"></button><button id="plusPct"></button><button id="preview"></button><button id="saveDraft"></button><button id="undoDraft"></button><button id="clear"></button></div>
 <p id="stat"></p><p id="detail"></p><p id="draft"></p><div id="grid"></div><p id="lock"></p><div class="hidden"><span id="sub"></span><span id="choose"></span><span id="desc"></span><span id="modehint"></span></div><div id="cloudModal" class="hidden"><section class="cloudPanel" role="dialog" aria-modal="true"><div class="row"><h2 id="cloudTitle" style="flex:1"></h2><button id="lambdaCloud">AFR / λ</button><button id="cloudBack"></button><button id="cloudClose"></button></div><details id="cloudConfig"><summary id="configTitle"></summary><div class="row"><input id="cloudBase" type="url" placeholder="https://…"><input id="cloudKey" type="password" autocomplete="off"><button id="connectCloud"></button><button id="forget"></button></div></details><div class="row"><input id="modelSearch" type="search"><button id="refreshCloud"></button></div><p id="cloudStatus" role="status"></p><div id="modelFilters"><select id="familyFilter"></select><div id="azIndex"></div></div><p id="modelCount"></p><div id="modelList" class="modelList"></div><div id="modelDetail" class="hidden"><p id="modelName"></p><div id="pairChoices"></div><div id="fileChoices" hidden><label id="binLabel"></label><select id="cloudBin"></select><label id="xdfLabel"></label><select id="cloudXdf"></select><label id="stockLabel"></label><select id="cloudStock"></select><div class="row"><button id="loadPair"></button><button id="flashCloud"></button></div></div><details><summary id="uploadTitle"></summary><input id="uploadFile" type="file" accept=".bin,.xdf"><button id="uploadButton"></button></details></div><details id="archivePanel"><summary id="archiveTitle"></summary><input id="archiveFile" type="file" accept=".zip,application/zip"><button id="archiveButton"></button><p id="archiveHint"></p></details></section></div><section id="lambdaPanel" hidden><button id="lambdaClose" style="float:right"></button><h2>AFR / Lambda</h2><p id="lambdaHint"></p><label><span id="lambdaLabel"></span><input id="afrRead" inputmode="decimal" placeholder="13.0"></label><label><span id="scaleLabel"></span><input id="afrScale" inputmode="decimal" placeholder="14.7"></label><output id="lambdaOut"></output><p id="lambdaInfo"></p></section><section id="flashPanel" hidden aria-modal="true" role="dialog"><div class="row"><h2 id="flashTitle" style="flex:1"></h2><button id="flashClose"></button></div><div id="flashVehicle" class="flashBox"></div><p id="flashWarning" class="flashWarn"></p><label for="flashECU" id="flashECULabel"></label><input id="flashECU" type="text" autocomplete="off" autocapitalize="characters" placeholder="30400-…"><label for="flashSource" id="flashSourceLabel"></label><select id="flashSource"></select><div id="flashFileArea"><label for="flashFile" id="flashFileLabel"></label><input id="flashFile" type="file" accept=".bin,application/octet-stream"></div><p id="flashHint" class="flashWarn"></p><div class="row"><button id="flashCheck"></button></div><div class="flashBox" aria-live="polite"><pre id="flashResult"></pre></div><div class="flashBox"><strong id="flashProtocolTitle"></strong><pre id="flashProtocol"></pre></div></section><script>
 'use strict';
 const $=id=>document.getElementById(id), th=__TH__, tr=(a,b)=>th?a:b;
@@ -1986,12 +2084,31 @@ function parse(txt){let d=new DOMParser().parseFromString(txt,'application/xml')
 function value(t,b,i){if(!b||b.byteLength!==bin?.byteLength||t.a+(i+1)*t.bits/8>b.byteLength)return null;let v=new DataView(b),o=t.a+i*t.bits/8,raw=t.bits===8?(t.f&1?v.getInt8(o):v.getUint8(o)):(t.f&1?v.getInt16(o,!!(t.f&2)):v.getUint16(o,!!(t.f&2)));return raw*t.ab[0]+t.ab[1]}
 function fmt(x){return x==null?'—':Number(x.toFixed(3)).toString()}
 function axisVal(t,k,i,b){let a=tables.find(v=>v.a===t.axes[k]&&v.r*v.c===(k===0?t.c:t.r));return a?fmt(value(a,b,i)):'#'+(i+1)}
-function render(){let t=tables[Number($('tables').value)],g=$('grid'),sx=g.scrollLeft,sy=g.scrollTop;g.replaceChildren();$('detail').textContent='';$('draft').textContent='';['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));if(!t||!bin){g.textContent=tr('เปิดไฟล์ BIN และ XDF ด้านบนเพื่อแสดงตาราง','Open BIN and XDF above to display the map');return;}$('desc').textContent=t.desc||tr('นิยามจาก XDF ยังไม่ยืนยันหน้าที่','XDF definition; function not verified');if(t.a+t.r*t.c*t.bits/8>bin.byteLength){$('stat').textContent=tr('ตำแหน่งเกินขนาด BIN','Address outside BIN');return}let diff=0;for(let i=0;i<t.r*t.c;i++){let b=value(t,stock,i);if(b!==null&&b!==currentValue(t,i))diff++}$('stat').textContent=t.r+' × '+t.c+' • '+tr('แก้ไขร่าง ','Draft edits ')+edits.size+(stock?' • '+diff+' / '+t.r*t.c+' '+tr('ช่องต่าง','different cells'):'');if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('grid').textContent=tr('เลือก BIN อ้างอิงขนาดเท่ากันก่อน','Choose an equal-size reference BIN first');return}let tab=document.createElement('table');tab.style.fontSize=(Math.max(5,12*scale))+'px';tab.style.setProperty('--cellw',(44*scale)+'px');tab.style.setProperty('--cellh',(23*scale)+'px');let vals=Array.from({length:t.r*t.c},(_,i)=>value(t,mode==='reference'?stock:bin,i)).filter(Number.isFinite),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):0;let head=tab.insertRow();for(let c=-1;c<t.c;c++){let q=document.createElement('th');q.textContent=c<0?'#':axisVal(t,0,c,mode==='reference'?stock:bin);head.append(q)}for(let r=0;r<t.r;r++){let row=tab.insertRow();row.insertCell().textContent=axisVal(t,1,r,mode==='reference'?stock:bin);for(let c=0;c<t.c;c++){let i=r*t.c+c,cell=row.insertCell(),a=currentValue(t,i),b=value(t,stock,i),d=b===null||b===0?null:(a-b)/Math.abs(b)*100;let x=mode==='reference'?b:a,ratio=hi===lo ? .5 : Math.max(0,Math.min(1,(x-lo)/(hi-lo)));cell.textContent=mode==='delta'?fmt(d)+(d===null?'':'%'):fmt(x);if(mode!=='delta'&&Number.isFinite(x))cell.style.backgroundColor='hsl('+Math.round(225-205*ratio)+' 72% '+(ratio>.65?30:26)+'%)';if(mode==='delta'&&b!==null&&a!==b)cell.classList.add(a>b?'up':'down');if(edits.has(editKey(t,i))&&mode!=='reference')cell.classList.add('draftEdit');if(chosen.has(i))cell.classList.add('selected');cell.onclick=()=>{if(pan)return;if(chosen.has(i))chosen.delete(i);else chosen.add(i);cell.classList.toggle('selected',chosen.has(i));$('detail').textContent=tr('เลือก ','Selected ')+chosen.size+' • '+tr('ปัจจุบัน ','Current ')+fmt(a)+' • '+tr('อ้างอิง ','Reference ')+fmt(b)+' • '+tr('ส่วนต่าง ','Delta ')+fmt(d)+'%';$('draft').textContent=''}}}g.append(tab);g.scrollLeft=sx;g.scrollTop=sy}
+function render(){let t=tables[Number($('tables').value)],g=$('grid'),sx=g.scrollLeft,sy=g.scrollTop;g.replaceChildren();$('detail').textContent='';$('draft').textContent='';['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));if(!t||!bin){g.textContent=tr('เปิดไฟล์ BIN และ XDF ด้านบนเพื่อแสดงตาราง','Open BIN and XDF above to display the map');return;}$('desc').textContent=t.desc||tr('นิยามจาก XDF ยังไม่ยืนยันหน้าที่','XDF definition; function not verified');if(t.a+t.r*t.c*t.bits/8>bin.byteLength){$('stat').textContent=tr('ตำแหน่งเกินขนาด BIN','Address outside BIN');return}let diff=0;for(let i=0;i<t.r*t.c;i++){let b=value(t,stock,i);if(b!==null&&b!==currentValue(t,i))diff++}$('stat').textContent=t.r+' × '+t.c+' • '+tr('แก้ไขร่าง ','Draft edits ')+edits.size+(stock?' • '+diff+' / '+t.r*t.c+' '+tr('ช่องต่าง','different cells'):'');if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('grid').textContent=tr('เลือก BIN อ้างอิงขนาดเท่ากันก่อน','Choose an equal-size reference BIN first');return}let tab=document.createElement('table');tab.style.fontSize=(Math.max(3,12*scale))+'px';tab.style.setProperty('--cellw',(44*scale)+'px');tab.style.setProperty('--cellh',(23*scale)+'px');tab.style.width=((t.c+1)*(44*scale+1))+'px';let vals=Array.from({length:t.r*t.c},(_,i)=>value(t,mode==='reference'?stock:bin,i)).filter(Number.isFinite),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):0;let head=tab.insertRow();for(let c=-1;c<t.c;c++){let q=document.createElement('th');q.textContent=c<0?'#':axisVal(t,0,c,mode==='reference'?stock:bin);head.append(q)}for(let r=0;r<t.r;r++){let row=tab.insertRow();row.insertCell().textContent=axisVal(t,1,r,mode==='reference'?stock:bin);for(let c=0;c<t.c;c++){let i=r*t.c+c,cell=row.insertCell(),a=currentValue(t,i),b=value(t,stock,i),d=b===null||b===0?null:(a-b)/Math.abs(b)*100;let x=mode==='reference'?b:a,ratio=hi===lo ? .5 : Math.max(0,Math.min(1,(x-lo)/(hi-lo)));cell.textContent=mode==='delta'?fmt(d)+(d===null?'':'%'):fmt(x);if(mode!=='delta'&&Number.isFinite(x))cell.style.backgroundColor='hsl('+Math.round(225-205*ratio)+' 72% '+(ratio>.65?30:26)+'%)';if(mode==='delta'&&b!==null&&a!==b)cell.classList.add(a>b?'up':'down');if(edits.has(editKey(t,i))&&mode!=='reference')cell.classList.add('draftEdit');if(chosen.has(i))cell.classList.add('selected');cell.dataset.i=i}}g.append(tab);g.scrollLeft=sx;g.scrollTop=sy}
 function options(){let select=$('tables');select.replaceChildren();let groups=new Map();tables.forEach((t,i)=>{if(!groups.has(t.cat)){let g=document.createElement('optgroup');g.label=t.cat;groups.set(t.cat,g);select.append(g)}let o=document.createElement('option');o.textContent=t.name;o.value=i;groups.get(t.cat).append(o)});chosen.clear();render();msg(tr('อ่านตารางที่รองรับได้ ','Supported tables loaded: ')+tables.length+tr(' • เทียบตามตำแหน่งช่อง ไม่ใช่การเทียบแกนที่เปลี่ยนแล้ว',' • Comparison by cell index, not resampled axes'))}
 for(let id of ['bin','stock','xdf'])$(id).onchange=async()=>{let f=$(id).files[0];if(!f)return;try{if(f.size>16*1024*1024)throw Error(tr('ไฟล์ใหญ่เกิน 16 MB','File exceeds 16 MB'));if(id==='xdf'){tables=parse(await f.text());options()}else{let b=await f.arrayBuffer();if(id==='bin'){bin=b;flashLoaded=null;}else stock=b;chosen.clear();render();msg(f.name+' • '+f.size+' B'+(stock&&bin&&stock.byteLength!==bin.byteLength?' • '+tr('ขนาด BIN ไม่ตรงกัน','BIN size mismatch'):''))}}catch(e){if(id==='xdf'){tables=[];options()}else{if(id==='bin')bin=null;else stock=null;render()}msg(e.message)}if(bin&&tables.length)$('filePanel').open=false;};
-$('tables').onchange=()=>{chosen.clear();render()};for(let k of ['current','reference','delta'])$(k).onclick=()=>{mode=k;render()};$('clear').onclick=()=>{chosen.clear();render()};$('preview').textContent=tr('ใช้ค่าร่าง %','Apply draft %');$('saveDraft').textContent=tr('บันทึกร่าง','Save draft');$('undoDraft').textContent=tr('ย้อนกลับ','Undo');$('saveDraft').onclick=saveDraft;$('undoDraft').onclick=()=>{let batch=history.pop();if(batch){for(const [key,old] of batch){if(old)edits.set(key,old);else edits.delete(key)}render()}};$('preview').onclick=()=>changeDraft(Number($('pct').value));let gestureMode='select';function setGesture(v){gestureMode=v;pan=v!=='select';for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).classList.toggle('active',v===k);$('grid').classList.toggle('zooming',v==='zoom');$('grid').classList.toggle('selecting',v==='select')}
-function setZoom(v){scale=Math.max(.15,Math.min(2,v));$('zoomRange').value=Math.round(scale*100);$('zoomLabel').textContent=Math.round(scale*100)+'%';render()}
-$('zoomMode').textContent=tr('ซูม','Zoom');$('fitGrid').textContent=tr('พอดีจอ','Fit');$('modelPick').textContent=tr('เลือกรถ','Vehicle');$('modelPick').onclick=()=>openCloud();for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).onclick=()=>setGesture(k);$('zoomRange').oninput=()=>setZoom(Number($('zoomRange').value)/100);$('resetGrid').onclick=()=>setZoom(1);$('fitGrid').onclick=()=>{let t=tables[Number($('tables').value)],g=$('grid');if(t){setZoom(Math.min((g.clientWidth-t.c-2)/((t.c+1)*46),(g.clientHeight-t.r-2)/((t.r+1)*24)));g.scrollLeft=g.scrollTop=0}};let pinch=0,beginScale=1;const distance=e=>Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);$('grid').addEventListener('touchstart',e=>{if(gestureMode==='zoom'&&e.touches.length===2){pinch=distance(e);beginScale=scale;e.preventDefault()}},{passive:false});$('grid').addEventListener('touchmove',e=>{if(pinch&&e.touches.length===2){e.preventDefault();setZoom(beginScale*distance(e)/pinch)}},{passive:false});$('grid').addEventListener('touchend',()=>{pinch=0});setGesture('pan');for(const [id,step] of [['minusPct',-1],['plusPct',1]])$(id).onclick=()=>{$('pct').value=Math.max(-100,Math.min(100,Math.abs(Number($('pct').value)||0)*step));$('preview').click()};msg(tr('เลือก BIN และ XDF จากไฟล์ในเครื่อง','Select BIN and XDF from local files'));render();
+$('tables').onchange=()=>{chosen.clear();render();if(focusGrid)fit29()};for(let k of ['current','reference','delta'])$(k).onclick=()=>{mode=k;render()};$('clear').onclick=()=>{chosen.clear();render()};$('preview').textContent=tr('ใช้ค่าร่าง %','Apply draft %');$('saveDraft').textContent=tr('บันทึกร่าง','Save draft');$('undoDraft').textContent=tr('ย้อนกลับ','Undo');$('saveDraft').onclick=saveDraft;$('undoDraft').onclick=()=>{let batch=history.pop();if(batch){for(const [key,old] of batch){if(old)edits.set(key,old);else edits.delete(key)}render()}};$('preview').onclick=()=>changeDraft(Number($('pct').value));let gestureMode='select';function setGesture(v){gestureMode=v;pan=v!=='select';for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).classList.toggle('active',v===k);$('grid').classList.toggle('zooming',v==='zoom');$('grid').classList.toggle('selecting',v==='select')}
+function setZoom(v){scale=Math.max(.08,Math.min(2,v));$('zoomRange').value=Math.round(scale*100);$('zoomLabel').textContent=Math.round(scale*100)+'%';render()}
+$('zoomMode').textContent=tr('ซูม','Zoom');$('fitGrid').textContent=tr('พอดีจอ','Fit');$('modelPick').textContent=tr('เลือกรถ','Vehicle');$('modelPick').onclick=()=>openCloud();for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).onclick=()=>setGesture(k);$('zoomRange').oninput=()=>setZoom(Number($('zoomRange').value)/100);$('resetGrid').onclick=()=>setZoom(1);let focusGrid=false, touchState=null, mouseState=null, pendingZoom=0, zoomRAF=0;
+const g29=$('grid');
+function focusMode(on){focusGrid=on;document.body.classList.toggle('focusGrid',on);$('fitGrid').textContent=on?tr('ออกเต็มจอ','Exit full screen'):tr('พอดีจอ','Fit');try{if(window.webkit?.messageHandlers?.tuneFocus)window.webkit.messageHandlers.tuneFocus.postMessage(on?'1':'0');else window.TuneCloud?.focus(on)}catch(e){}}
+function fit29(){let t=tables[Number($('tables').value)];if(!t)return;requestAnimationFrame(()=>requestAnimationFrame(()=>{let w=g29.clientWidth,h=g29.clientHeight;setZoom(Math.min((w-8)/((t.c+1)*45),(h-32)/((t.r+1)*24)));for(let k=0;k<2;k++){let tab=g29.querySelector('table');if(!tab)break;let f=Math.min((w-2)/tab.offsetWidth,(h-30)/tab.offsetHeight);if(f<.99)setZoom(scale*f)}g29.scrollLeft=g29.scrollTop=0}))}
+$('fitGrid').onclick=()=>{if(focusGrid){focusMode(false);return}focusMode(true);fit29()};
+function locate29(x,y){let t=document.elementFromPoint(x,y)?.closest('td[data-i]');return t&&g29.contains(t)?Number(t.dataset.i):null}
+function select29(state,x,y){let t=tables[Number($('tables').value)],end=locate29(x,y);if(!t||state.start==null||end==null)return;let ar=Math.floor(state.start/t.c),ac=state.start%t.c,br=Math.floor(end/t.c),bc=end%t.c;chosen=new Set(state.before);for(let r=Math.min(ar,br);r<=Math.max(ar,br);r++)for(let c=Math.min(ac,bc);c<=Math.max(ac,bc);c++){let i=r*t.c+c;if(state.remove)chosen.delete(i);else chosen.add(i)}g29.querySelectorAll('td[data-i]').forEach(cell=>cell.classList.toggle('selected',chosen.has(Number(cell.dataset.i))));$('detail').textContent=tr('เลือก ','Selected ')+chosen.size;state.end=end}
+function start29(x,y){let i=locate29(x,y);return {x,y,sx:g29.scrollLeft,sy:g29.scrollTop,start:i,before:new Set(chosen),remove:chosen.has(i),end:i,moved:false,pinch:false}}
+function move29(s,x,y){if(Math.hypot(x-s.x,y-s.y)>4)s.moved=true;if(gestureMode==='select'){select29(s,x,y);if(s.moved){let b=g29.getBoundingClientRect();if(x>b.right-18)g29.scrollLeft+=12;if(x<b.left+18)g29.scrollLeft-=12;if(y>b.bottom-18)g29.scrollTop+=12;if(y<b.top+18)g29.scrollTop-=12}}else{g29.scrollLeft=s.sx+s.x-x;g29.scrollTop=s.sy+s.y-y}}
+function pinch29(e){let a=e.touches[0],b=e.touches[1];return {d:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2}}
+function queueZoom29(z){pendingZoom=z;if(!zoomRAF)zoomRAF=requestAnimationFrame(()=>{zoomRAF=0;let s=touchState;if(!s?.pinch)return;let b=g29.getBoundingClientRect(),x=s.center.x-b.left,y=s.center.y-b.top,before=scale,ox=g29.scrollLeft,oy=g29.scrollTop;setZoom(pendingZoom);g29.scrollLeft=(ox+x)*scale/before-x;g29.scrollTop=(oy+y)*scale/before-y})}
+g29.addEventListener('touchstart',e=>{e.preventDefault();if(e.touches.length===1){let a=e.touches[0];touchState=start29(a.clientX,a.clientY)}else if(e.touches.length===2){if(touchState&&!touchState.pinch){chosen=touchState.before;render()}let p=pinch29(e);touchState={pinch:true,d:Math.max(1,p.d),base:scale,center:p}}},{passive:false});
+g29.addEventListener('touchmove',e=>{e.preventDefault();if(!touchState)return;if(e.touches.length===2&&touchState.pinch){let p=pinch29(e);touchState.center=p;queueZoom29(touchState.base*p.d/touchState.d)}else if(e.touches.length===1&&!touchState.pinch){let a=e.touches[0];move29(touchState,a.clientX,a.clientY)}},{passive:false});
+g29.addEventListener('touchend',e=>{e.preventDefault();if(!e.touches.length){if(touchState&&!touchState.pinch&&gestureMode==='select'&&!touchState.moved){let a=e.changedTouches[0];select29(touchState,a.clientX,a.clientY)}touchState=null}},{passive:false});
+g29.addEventListener('touchcancel',()=>{if(touchState&&!touchState.pinch){chosen=touchState.before;render()}touchState=null});
+g29.addEventListener('mousedown',e=>{if(e.button!==0)return;e.preventDefault();mouseState=start29(e.clientX,e.clientY)});
+window.addEventListener('mousemove',e=>{if(mouseState)move29(mouseState,e.clientX,e.clientY)});
+window.addEventListener('mouseup',e=>{if(mouseState&&gestureMode==='select'&&!mouseState.moved)select29(mouseState,e.clientX,e.clientY);mouseState=null});
+document.addEventListener('dblclick',e=>e.preventDefault(),{passive:false});document.addEventListener('gesturestart',e=>e.preventDefault(),{passive:false});
+setGesture('pan');for(const [id,step] of [['minusPct',-1],['plusPct',1]])$(id).onclick=()=>{$('pct').value=Math.max(-100,Math.min(100,Math.abs(Number($('pct').value)||0)*step));$('preview').click()};msg(tr('เลือก BIN และ XDF จากไฟล์ในเครื่อง','Select BIN and XDF from local files'));render();
 
 const decode64=s=>new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0)));
 let modelCatalog=[];try{modelCatalog=JSON.parse(decode64('__MODELS_B64__'))}catch(e){}

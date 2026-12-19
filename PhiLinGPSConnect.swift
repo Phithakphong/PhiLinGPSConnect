@@ -122,7 +122,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.24", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.25", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -324,6 +324,43 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard peer?.identifier==peripheral.identifier,characteristic.uuid==Self.commandUUID else{return};monitorWriting=false;monitorIssue=error != nil
     }
     @Published var state = "off"
+    @Published var simPaused=false
+    @Published var simScenario=0
+    var simActive:Bool {state=="sim"}
+    var telemetryActive:Bool {state=="live" || simActive}
+    private var simClock=0.0, simSpeed=0.0, simDistance=0.0, simFuel=0.0, simPeak=0.0
+    private var simTimer:Timer?
+    func startSimulation() {
+        stop();clearAFR();samples=[];simPaused=false;simScenario=0
+        simClock=0;simSpeed=0;simDistance=0;simFuel=0;simPeak=0
+        state="sim";version="SIM";loadRuns();startRun()
+        simTick()
+        simTimer=Timer.scheduledTimer(withTimeInterval:0.4,repeats:true){[weak self] _ in self?.simTick()}
+    }
+    private func simTick(){
+        guard simActive,!simPaused else{return}
+        let t=simClock;simClock+=0.4
+        let cycle=t.truncatingRemainder(dividingBy:80)
+        let mode=simScenario==0 ? (cycle<8 ? 1:cycle<32 ? 2:cycle<52 ? 3:cycle<68 ? 4:5):simScenario
+        let target:Double
+        let throttle:Double
+        switch mode {
+        case 1: target=0;throttle=2
+        case 2: target=35+18*sin(t*0.18);throttle=25+15*sin(t*0.18)
+        case 3: target=112;throttle=84
+        case 4: target=84+3*sin(t*0.12);throttle=38
+        default: target=0;throttle=0
+        }
+        simSpeed=max(0,simSpeed+max(-4.8,min(2.4,(target-simSpeed)*0.15)))
+        let rpm=max(1450,min(9000,1450+simSpeed*52+throttle*19+90*sin(t*1.3)))
+        simPeak=max(simPeak,rpm);simDistance+=simSpeed*0.4/3600
+        let rate=0.32+throttle*0.034+simSpeed*0.007
+        simFuel+=rate*0.4/3600
+        let afr=14.6-throttle*0.012+0.28*sin(t*1.8)
+        let coolant=30+62*(1-exp(-t/95))
+        let x:[String:Double]=["valid":1,"test":1,"simulated":1,"scenario":Double(mode),"rpm":rpm,"speed_kmh":simSpeed,"tps_pct":throttle,"map_kpa":28+throttle*0.73,"coolant_c":coolant,"charging_v":13.8+0.2*sin(t*0.7),"inj_ms":1.8+throttle*0.062,"o2_v":max(0.1,min(0.95,0.7+0.2*sin(t*1.8))),"trim":2*sin(t*0.16),"afr":afr,"lat_c":29+5*(1-exp(-t/60)),"isc":max(10,50-throttle*0.4),"ign":9+throttle*0.21,"bar_pct":rpm/90,"peak_rpm":simPeak,"engage_rpm":3200,"elapsed":t,"trip_km":simDistance,"fuel_pct":max(0,75-simFuel/8*100),"fuel_used_l":simFuel,"fuel_l_per_100km":simSpeed>1 ? min(99,rate/simSpeed*100):0,"fault_codes":0]
+        values=x;lastSample=Date();samples.append(rpm);if samples.count>120{samples.removeFirst()};sampleAFR(x);appendRun(x)
+    }
     @Published var values: [String:Double] = [:]
     @Published var devices: [CBPeripheral] = []
     @Published var version = "--"
@@ -344,7 +381,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         return 4
     }
     func phaseCell(_ k:Int,_ phase:Int)->AFRCell { phase==0 ? (afrCells[k] ?? AFRCell()) : (phaseCells[phase]?[k] ?? AFRCell()) }
-    func correction(_ k:Int)->Double? { let c=phaseCell(k,1);guard c.count>=10,let sd=c.deviation,sd<=0.5,let a=c.mean,let t=afrTargets[k],t>0 else{return nil};return 100*(a/t-1) }
+    func correction(_ k:Int)->Double? { guard !simActive else{return nil};let c=phaseCell(k,1);guard c.count>=10,let sd=c.deviation,sd<=0.5,let a=c.mean,let t=afrTargets[k],t>0 else{return nil};return 100*(a/t-1) }
 
     @Published var afrTargets: [Int: Double] = [:]
     @Published var comparison: [Double] = []
@@ -376,16 +413,16 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var runError = false
     @Published var runFiles: [URL] = []
     private var runHandle: FileHandle?
-    private let runKeys = ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr"]
-    private func runFolder() throws -> URL {
-        let folder = try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("PhiLinRuns",isDirectory:true)
+    private var runKeys:[String] {simActive ? ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr","lat_c","isc","ign","bar_pct","peak_rpm","engage_rpm","elapsed","trip_km","fuel_pct","fuel_used_l","fuel_l_per_100km","fault_codes","scenario","simulated","valid","test"] : ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr"]}
+    private func runFolder(_ simulation:Bool?=nil) throws -> URL {
+        let folder = try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent((simulation ?? simActive) ? "PhiLinSimRuns":"PhiLinRuns",isDirectory:true)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
         return folder
     }
-    func loadRuns() { runFiles = ((try? FileManager.default.contentsOfDirectory(at:runFolder(),includingPropertiesForKeys:nil)) ?? []).filter{$0.pathExtension=="csv"}.sorted{$0.lastPathComponent>$1.lastPathComponent} }
+    func loadRuns(_ simulation:Bool?=nil) { runFiles = ((try? FileManager.default.contentsOfDirectory(at:runFolder(simulation),includingPropertiesForKeys:nil)) ?? []).filter{$0.pathExtension=="csv"}.sorted{$0.lastPathComponent>$1.lastPathComponent} }
     func startRun() {
-        guard state=="live", !runActive else{return}; runError=false;runCount=0
-        do { let url=try runFolder().appendingPathComponent("run_\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(6)).csv")
+        guard telemetryActive, !runActive else{return}; runError=false;runCount=0
+        do { let url=try runFolder().appendingPathComponent((simActive ? "SIM_":"run_")+"\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString.prefix(6)).csv")
             try Data(("unix_ms,"+runKeys.joined(separator:",")+"\n").utf8).write(to:url,options:.atomic)
             runHandle=try FileHandle(forWritingTo:url);try runHandle?.seekToEnd();runActive=true;loadRuns()
         } catch { runError=true;stopRun() }
@@ -450,8 +487,9 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private func startScan() { guard enabled, peer == nil else { return }; state = "scan"; central?.scanForPeripherals(withServices:[Self.service],options:nil) }
     func choose(_ p: CBPeripheral) { retries=0; connect(p) }
     private func connect(_ p:CBPeripheral) { central?.stopScan(); devices=[]; peer=p;state="connecting";p.delegate=self;central?.connect(p,options:nil);let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+12){[weak self] in guard let self=self,self.enabled,self.attempt==stamp,self.state=="connecting",self.peer?.identifier==p.identifier else{return};self.central?.cancelPeripheralConnection(p)} }
-    func stop() { resetMonitorLink();hybridEpoch=UUID();afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; state="off"; lastSequence=nil }
+    func stop() { let wasSim=simActive;simTimer?.invalidate();simTimer=nil;simPaused=false;resetMonitorLink();hybridEpoch=UUID();afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; state="off"; lastSequence=nil;if wasSim {clearAFR();samples=[];loadRuns()} }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        guard !simActive else{return}
         if central.state == .poweredOn { startScan() } else { resetMonitorLink();stopRun();values=[:]; state=enabled ? "bluetooth":"off"; timer?.invalidate(); timer=nil; peer=nil; characteristic=nil; pending=false; lastSequence=nil }
     }
     func centralManager(_ central: CBCentralManager,didDiscover peripheral:CBPeripheral,advertisementData:[String:Any],rssi RSSI:NSNumber) {
@@ -461,7 +499,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func centralManager(_ central:CBCentralManager,didConnect peripheral:CBPeripheral) { guard enabled, peer?.identifier==peripheral.identifier else { central.cancelPeripheralConnection(peripheral);return }; peripheral.delegate=self; peripheral.discoverServices([Self.service]) }
     func centralManager(_ central:CBCentralManager,didFailToConnect peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
-    private func lost(_ p:CBPeripheral) { afrSamples=[];phasePrevious=nil;steadySince=nil; guard peer?.identifier==p.identifier else { return };resetMonitorLink();hybridEpoch=UUID(); stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
+    private func lost(_ p:CBPeripheral) { guard peer?.identifier==p.identifier else { return };afrSamples=[];phasePrevious=nil;steadySince=nil;resetMonitorLink();hybridEpoch=UUID(); stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
     func peripheral(_ peripheral:CBPeripheral,didDiscoverServices error:Error?) { guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let service=peripheral.services?.first(where:{$0.uuid==Self.service}) else { state="unsupported";return }; peripheral.discoverCharacteristics([Self.snapshot,Self.monitorUUID,Self.commandUUID],for:service) }
     func peripheral(_ peripheral:CBPeripheral,didDiscoverCharacteristicsFor service:CBService,error:Error?) {
         guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let c=service.characteristics?.first(where:{$0.uuid==Self.snapshot && $0.properties.contains(.read)}) else { state="unsupported";return }
@@ -497,7 +535,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if a[1]&4 != 0 && rpm>0 && inj>0 && a[14]<=51{x["afr"]=20-Double(a[14])*0.17857}
         values=x;state="live";if newSample { sampleAFR(x); appendRun(x) }
     }
-    func label(_ thai:Bool)->String { switch state { case "scan":return thai ? "เลือกกล่องใต้เบาะ":"Select seat module";case "connecting":return thai ? "กำลังเชื่อมต่อ":"Connecting";case "live":return thai ? "BLE • ECU เชื่อมต่อ":"BLE • ECU live";case "gauge":return gaugeNetwork() ? (thai ? "เกจเป็นหลัก • ผ่าน Wi-Fi":"Gauge priority • Via Wi-Fi") : (thai ? "เกจเป็นหลัก • เชื่อม Wi-Fi PhiLin":"Gauge priority • Join PhiLin Wi-Fi");case "priority":return thai ? "อุปกรณ์อื่นได้รับสิทธิ์ • รอเชื่อมต่อ":"Another device has priority • Waiting";case "waiting":return thai ? "BLE • รอข้อมูล ECU":"BLE • Waiting ECU";case "unsupported":return thai ? "ต้องอัปเดตกล่อง V2.0":"Seat V2.0 required";case "bluetooth":return thai ? "เปิด Bluetooth และอนุญาตสิทธิ์":"Enable Bluetooth and permission";default:return thai ? "ยังไม่เชื่อมต่อ":"Disconnected"} }
+    func label(_ thai:Bool)->String { switch state { case "sim":return thai ? "SIM • รถจำลอง":"SIM • Simulated vehicle";case "scan":return thai ? "เลือกกล่องใต้เบาะ":"Select seat module";case "connecting":return thai ? "กำลังเชื่อมต่อ":"Connecting";case "live":return thai ? "BLE • ECU เชื่อมต่อ":"BLE • ECU live";case "gauge":return gaugeNetwork() ? (thai ? "เกจเป็นหลัก • ผ่าน Wi-Fi":"Gauge priority • Via Wi-Fi") : (thai ? "เกจเป็นหลัก • เชื่อม Wi-Fi PhiLin":"Gauge priority • Join PhiLin Wi-Fi");case "priority":return thai ? "อุปกรณ์อื่นได้รับสิทธิ์ • รอเชื่อมต่อ":"Another device has priority • Waiting";case "waiting":return thai ? "BLE • รอข้อมูล ECU":"BLE • Waiting ECU";case "unsupported":return thai ? "ต้องอัปเดตกล่อง V2.0":"Seat V2.0 required";case "bluetooth":return thai ? "เปิด Bluetooth และอนุญาตสิทธิ์":"Enable Bluetooth and permission";default:return thai ? "ยังไม่เชื่อมต่อ":"Disconnected"} }
 }
 @main struct PhiLinGPSConnectApp: App {
     @UIApplicationDelegateAdaptor(OrientationDelegate.self) var orientationDelegate
@@ -526,13 +564,13 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             .cornerRadius(12)
     }
     func menuCard(_ target: Int, _ name: String, _ detail: String, _ symbol: String, _ color: Color) -> some View {
-        Button { page = target } label: {
+        Button { if !seat.simActive || ![8,13,15,16].contains(target) {page = target} } label: {
             HStack(spacing: 8) {
                 Image(systemName: symbol).font(.title2).foregroundColor(accent).frame(width:32,height:38).background(accent.opacity(0.16)).cornerRadius(12)
                 VStack(alignment:.leading,spacing:5) { Text(name).font(.subheadline).foregroundColor(.white); if !detail.isEmpty { Text(detail).font(.caption).foregroundColor(.secondary) } }
                 Spacer(); Image(systemName:"chevron.right").foregroundColor(accent.opacity(0.75))
             }.padding(8).frame(minHeight:64).background(Color.white.opacity(0.07)).overlay(RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.35), lineWidth: 1)).cornerRadius(16)
-        }.buttonStyle(.plain)
+        }.buttonStyle(.plain).disabled(seat.simActive && [8,13,15,16].contains(target))
     }
     var body: some Scene {
         WindowGroup {
@@ -555,7 +593,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                  } else { ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.24").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.25").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -576,11 +614,12 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 0 {
                             VStack(alignment:.leading,spacing:8) {
-                                HStack { Label(seat.label(thai),systemImage:"antenna.radiowaves.left.and.right").foregroundColor(seat.state=="live" ? .green : accent);Spacer();Button(direct ? tr("ตัด BLE","Disconnect BLE") : tr("เชื่อมใต้เบาะ","Connect seat")){if direct {seat.stop();live=[:];direct=false}else{live=[:];direct=true;seat.scan()}} }
+                                HStack { Label(seat.label(thai),systemImage:"antenna.radiowaves.left.and.right").foregroundColor(seat.state=="live" ? .green : accent);Spacer();Button(seat.simActive ? tr("ออก SIM","Exit SIM") : direct ? tr("ตัด BLE","Disconnect BLE") : tr("เชื่อมใต้เบาะ","Connect seat")){if direct {seat.stop();live=[:];direct=false}else{live=[:];direct=true;seat.scan()}} }
                                 ForEach(seat.devices,id:\.identifier) { device in Button { seat.choose(device) } label: { Text((device.name ?? "ADV_SEAT") + " • " + String(device.identifier.uuidString.suffix(6))) } }
-                                if direct { Text("Seat V"+seat.version).font(.caption) }
+                                if direct && !seat.simActive { Text("Seat V"+seat.version).font(.caption) }
+                                Button { page=17 } label: {Label(tr("โหมดรถจำลอง SIM","Vehicle simulator SIM"),systemImage:"speedometer")}.buttonStyle(.borderedProminent).tint(.orange)
                                 if seat.runActive { Text(tr("กำลังบันทึก \(seat.runCount) ตัวอย่าง","Recording \(seat.runCount) samples")).foregroundColor(.red) }
-                                HStack { Button { page = 13 } label: { Label(tr("อัปเดตกล่องใต้เบาะ","Seat firmware update"),systemImage:"arrow.down.circle") }; Button { page = 14 } label: { Label(tr("บันทึกในโทรศัพท์","Phone recordings"),systemImage:"folder") } }
+                                HStack { Button { page = 13 } label: { Label(tr("อัปเดตกล่องใต้เบาะ","Seat firmware update"),systemImage:"arrow.down.circle") }.disabled(seat.simActive); Button { page = 14 } label: { Label(tr("บันทึกในโทรศัพท์","Phone recordings"),systemImage:"folder") } }
                             }.padding(10).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
                             Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow) }
@@ -592,9 +631,21 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         } else {
                             Button { page = page == 12 ? 4 : 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }.frame(maxWidth:.infinity,alignment:.leading)
                         }
+                        if seat.simActive {Text(tr("SIM • ข้อมูลจำลองเท่านั้น • ไม่ใช่รถจริง","SIM • Synthetic data only • Not real ECU")).font(.caption.bold()).foregroundColor(.orange)}
+                        if page == 18 { PhoneRunsView(seat:seat,thai:thai,accent:accent,simArchive:true) }
+                        if page == 17 {
+                            Text(tr("โหมดจำลองรถ ADV160","ADV160 driving simulator")).font(.title2.bold()).foregroundColor(accent)
+                            Text(tr("จำลองเซนเซอร์และบันทึกอัตโนมัติ 2.5 Hz แยกจากรถจริง","Synthetic sensors and automatic recording at 2.5 Hz, separate from real runs")).font(.caption)
+                            if seat.simActive {
+                                Picker(tr("สถานการณ์","Scenario"),selection:$seat.simScenario){ForEach(0..<6){n in Text(thai ? ["อัตโนมัติ","เดินเบา","ในเมือง","เร่งสปีด","เดินทางคงที่","ชะลอ / หยุด"][n]:["Auto","Idle","City","Acceleration","Cruise","Deceleration"][n]).tag(n)}}.pickerStyle(.menu)
+                                HStack {Button(seat.simPaused ? tr("เล่นต่อ","Resume"):tr("พัก","Pause")){seat.simPaused.toggle()}; Button(tr("หยุดและออก SIM","Stop and exit SIM")){seat.stop();direct=false;live=[:]}}.buttonStyle(.bordered)
+                                HStack {Button(tr("หน้าปัด","Dashboard")){page=4};Button(tr("ค่ารถทั้งหมด","All values")){page=5};Button(tr("กราฟ","Graphs")){page=6};Button(tr("ไฟล์ SIM","SIM recordings")){page=14}}.buttonStyle(.bordered)
+                                Text(tr("บันทึก: ","Recorded: ")+String(seat.runCount))
+                            } else {Button(tr("เริ่ม SIM + บันทึก","Start SIM + record")){live=[:];direct=true;seat.startSimulation()}.buttonStyle(.borderedProminent);Button(tr("ประวัติ SIM","SIM history")){page=18}}
+                        }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.24").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.25").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -625,10 +676,10 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         if page == 5 && direct {
                             Text(seat.label(thai)).foregroundColor(accent)
                             Text(tr("ค่าทดลอง • AFR* ไม่ใช่ค่าที่วัดจริง","Experimental • AFR* is not measured")).font(.caption)
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())]) { ForEach(["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr"],id:\.self) { k in tile(["rpm":"RPM","speed_kmh":tr("ความเร็ว* (km/h)","Speed* (km/h)"),"tps_pct":"TPS* (%)","map_kpa":"MAP* (kPa)","coolant_c":tr("น้ำหล่อเย็น* (°C)","Coolant* (°C)"),"charging_v":tr("แรงดัน* (V)","Voltage* (V)"),"inj_ms":"INJ* (ms)","o2_v":"O2* (V)","trim":"TRIM* (%)","afr":"AFR*"][k] ?? k, value(seat.values[k],"")) } }
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())]) { ForEach(seat.simActive ? ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr","lat_c","isc","ign","bar_pct","peak_rpm","engage_rpm","elapsed","trip_km","fuel_pct","fuel_used_l","fuel_l_per_100km","fault_codes","scenario"] : ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr"],id:\.self) { k in tile(["rpm":"RPM","speed_kmh":tr("ความเร็ว* (km/h)","Speed* (km/h)"),"tps_pct":"TPS* (%)","map_kpa":"MAP* (kPa)","coolant_c":tr("น้ำหล่อเย็น* (°C)","Coolant* (°C)"),"charging_v":tr("แรงดัน* (V)","Voltage* (V)"),"inj_ms":"INJ* (ms)","o2_v":"O2* (V)","trim":"TRIM* (%)","afr":"AFR*"][k] ?? k, value(seat.values[k],"")) } }
                         }
                         if page == 6 && direct {
-                            Text(tr("กราฟรอบเครื่อง BLE","BLE RPM graph")).foregroundColor(accent)
+                            Text(seat.simActive ? tr("กราฟรอบเครื่อง SIM","SIM RPM graph"):tr("กราฟรอบเครื่อง BLE","BLE RPM graph")).foregroundColor(accent)
                             Canvas { ctx,size in let a=seat.samples;guard a.count>1 else{return};var path=Path();for (i,v) in a.enumerated(){let pt=CGPoint(x:Double(i)*size.width/Double(max(1,a.count-1)),y:size.height*(1-min(v/15000,1)));if i==0{path.move(to:pt)}else{path.addLine(to:pt)}};ctx.stroke(path,with:.color(accent),lineWidth:2) }.frame(height:160)
                             AFRGraphView(seat:seat,thai:thai,accent:accent)
                         }
@@ -1154,7 +1205,7 @@ struct NativeDash: View {
  func val(_ k:String)->String { guard let v=data[k],v.isFinite else{return "--"}; return String(format: ["afr","charging_v","ign","trim","inj_ms","o2_v"].contains(k) ? "%.1f":"%.0f",v) }
  func tile(_ k:String,_ label:String,_ x:Double,_ y:Double,_ width:Double,_ height:Double,_ i:Int) { let r=CGRect(x:x,y:y,width:width,height:height); c.stroke(Path(roundedRect:r,cornerRadius:6),with:.color(colors[i%6].opacity(0.7)),lineWidth:1); txt(label,x+width/2,y+height*0.23,10,colors[i%6]);txt(val(k),x+width/2,y+height*0.65,20) }
  txt(["CLASSIC SPORT","SPORT DIGITAL","TRACK PERFORMANCE","ENGINE MONITOR","TRACK DAY"][index],240,13,12,.cyan)
- txt(data["valid"] == 1 ? (data["test"] == 1 ? "TEST":"LIVE") : "WAIT ECU",425,13,10,data["valid"] == 1 ? .green:.orange)
+ txt(data["valid"] == 1 ? (data["simulated"] == 1 ? "SIM" : (data["test"] == 1 ? "TEST":"LIVE")) : "WAIT ECU",425,13,10,data["valid"] == 1 ? .green:.orange)
  let keys=["rpm","coolant_c","charging_v","tps_pct","isc","trim","inj_ms","o2_v","ign"]
  let labels=["RPM",thai ? "น้ำหล่อเย็น":"COOLANT","VOLT","TPS", "ISC","TRIM","INJ*","O2*","IGN"]
  if index == 3 { for i in 0..<9 { tile(keys[i],labels[i],Double(i%3)*156+7,Double(i/3)*72+30,150,65,i) } }
@@ -1265,17 +1316,18 @@ private struct PhoneRunsView: View {
     @ObservedObject var seat: SeatDirect
     let thai: Bool
     let accent: Color
+    var simArchive:Bool=false
     @State private var remove: URL?
     func tr(_ th:String,_ en:String)->String{thai ? th:en}
     var body: some View {
         VStack(alignment:.leading,spacing:10){
             Text(tr("บันทึกการวิ่งในโทรศัพท์","Phone run recordings")).font(.headline).foregroundColor(accent)
-            Text(tr("บันทึกเฉพาะเฟรม BLE ใหม่ที่ใช้ได้ • ค่าทดลอง • แอปต้องเปิดอยู่","Fresh valid BLE frames only • Experimental values • Keep app open")).font(.caption)
-            HStack { Button(tr("เริ่มบันทึก","Start recording")){seat.startRun()}.disabled(seat.runActive || seat.state != "live"); Button(tr("หยุดและบันทึก","Stop & save")){seat.stopRun()}.disabled(!seat.runActive); Spacer();Text("\(seat.runCount) "+tr("ตัวอย่าง","samples")) }.buttonStyle(.bordered)
+            Text((seat.simActive || simArchive) ? tr("ไฟล์ SIM เท่านั้น • ข้อมูลจำลอง","SIM files only • Synthetic data"):tr("บันทึกเฉพาะเฟรม BLE ใหม่ที่ใช้ได้ • ค่าทดลอง • แอปต้องเปิดอยู่","Fresh valid BLE frames only • Experimental values • Keep app open")).font(.caption)
+            HStack { Button(tr("เริ่มบันทึก","Start recording")){seat.startRun()}.disabled(seat.runActive || !seat.telemetryActive || simArchive); Button(tr("หยุดและบันทึก","Stop & save")){seat.stopRun()}.disabled(!seat.runActive); Spacer();Text("\(seat.runCount) "+tr("ตัวอย่าง","samples")) }.buttonStyle(.bordered)
             if seat.runError { Text(tr("บันทึกไฟล์ไม่สำเร็จ","Recording file error")).foregroundColor(.orange) }
             if seat.runFiles.isEmpty { Text(tr("ยังไม่มีไฟล์บันทึก","No recordings")) }
             ForEach(seat.runFiles,id:\.self){url in HStack{Text(url.lastPathComponent).font(.caption);Spacer();ShareLink(item:url){Text(tr("ส่งออก CSV","Export CSV"))}.disabled(seat.runActive);Button(role:.destructive){remove=url}label:{Image(systemName:"trash")}.disabled(seat.runActive)} }
-        }.tint(accent).onAppear{seat.loadRuns()}.alert(tr("ลบไฟล์นี้?","Delete this file?"),isPresented:Binding(get:{remove != nil},set:{if !$0{remove=nil}})){Button(tr("ลบ","Delete"),role:.destructive){if let url=remove{seat.deleteRun(url)};remove=nil};Button(tr("ยกเลิก","Cancel"),role:.cancel){remove=nil}}
+        }.tint(accent).onAppear{seat.loadRuns(simArchive ? true:nil)}.alert(tr("ลบไฟล์นี้?","Delete this file?"),isPresented:Binding(get:{remove != nil},set:{if !$0{remove=nil}})){Button(tr("ลบ","Delete"),role:.destructive){if let url=remove{seat.deleteRun(url);seat.loadRuns(simArchive ? true:nil)};remove=nil};Button(tr("ยกเลิก","Cancel"),role:.cancel){remove=nil}}
     }
 }
 
@@ -1567,11 +1619,11 @@ private struct AFRLabView: View {
     }
     func cellView(_ key:Int)->some View {
         let c=seat.phaseCell(key,phaseFilter)
-        let active = seat.state == "live" && seat.values["rpm"].flatMap { rpm in seat.values["tps_pct"].flatMap { seat.afrProfile?.bin(rpm,$0) } } == key
+        let active = seat.telemetryActive && seat.values["rpm"].flatMap { rpm in seat.values["tps_pct"].flatMap { seat.afrProfile?.bin(rpm,$0) } } == key
         return Button { choose(key) } label: {
             VStack(spacing:3) {
                 Text(number(c.mean)).font(.system(size:19,weight:.bold,design:.rounded)).monospacedDigit().foregroundColor(.white)
-                Text(afrHint(c,seat.afrTargets[key],thai)).font(.caption2).foregroundColor(.yellow).lineLimit(2).multilineTextAlignment(.center)
+                Text(seat.simActive ? "SIM" : afrHint(c,seat.afrTargets[key],thai)).font(.caption2).foregroundColor(.yellow).lineLimit(2).multilineTextAlignment(.center)
                 Text(tr("\(c.count) เฟรม","\(c.count) frames")).font(.caption2).foregroundColor(.secondary)
             }.frame(width:96,height:58).background(active ? accent.opacity(0.20) : Color.white.opacity(0.055)).overlay(RoundedRectangle(cornerRadius:6).stroke(accent.opacity((active || selectedKey==key) ? 1:0.35),lineWidth:(active || selectedKey==key) ? 2:1))
         }.buttonStyle(.plain)
@@ -1590,7 +1642,7 @@ private struct AFRLabView: View {
             Text(tr("ช่วงนิ่ง: ","Steady: ")+String(steady.count)+tr(" เฟรม • SD "," frames • SD ")+number(steady.deviation)).font(.caption)
             Text(tr("น้ำมันทางทฤษฎี (ช่วงนิ่ง): ","Theoretical fuel (steady): ")+(seat.correction(key).map{String(format:"%+.2f%%",$0)} ?? tr("ข้อมูลไม่พอ","Insufficient data"))).foregroundColor(.yellow)
             Text(tr("สมมติอากาศคงที่ • ไม่ใช่ค่าจูนจริง • AFR/TPS ยังประมาณ","Assumes constant air • not a tuning value • AFR/TPS estimated")).font(.caption)
-            Text(tr("น้ำมัน: ","Fuel: ")+afrHint(steady,target,thai)).foregroundColor(.yellow)
+            Text(tr("น้ำมัน: ","Fuel: ")+(seat.simActive ? "SIM" : afrHint(steady,target,thai))).foregroundColor(.yellow)
             Text(tr("อากาศ: ตรวจ MAP/TPS • ไม่สั่งเพิ่มหรือลด","Air: check MAP/TPS • no adjustment direction")).foregroundColor(.yellow)
             Text("MAP*: "+number(c.mapCount>0 ? c.mapSum/Double(c.mapCount):nil)+" kPa | INJ*: "+number(c.injCount>0 ? c.injSum/Double(c.injCount):nil)+" ms").font(.caption)
             Text(tr("ไฟจุดระเบิด: ต้องมีข้อมูลองศาไฟ แรงบิด และการน็อก","Ignition: requires timing, torque and knock data")).foregroundColor(.yellow)
@@ -1616,11 +1668,11 @@ private struct AFRLabView: View {
             Canvas { ctx,size in
                 func rect(_ x:Double,_ y:Double,_ w:Double,_ h:Double,_ color:Color) {ctx.fill(Path(CGRect(x:x,y:y,width:w,height:h)),with:.color(color))}
                 func text(_ str:String,_ x:Double,_ y:Double,_ font:Double,_ color:Color) {ctx.draw(Text(str).font(.system(size:max(4,font*scale),weight:.medium)).foregroundColor(color),at:CGPoint(x:x,y:y))}
-                let active=seat.state=="live" ? seat.values["rpm"].flatMap{r in seat.values["tps_pct"].flatMap{p.bin(r,$0)}} : nil
+                let active=seat.telemetryActive ? seat.values["rpm"].flatMap{r in seat.values["tps_pct"].flatMap{p.bin(r,$0)}} : nil
                 let maps=availableMaps(p)
                 for r in p.rpm.indices {let y=top+Double(r)*h-oy;if y+h<=top || y>=size.height{continue}
                     for c in p.tps.indices {let x=left+Double(c)*w-ox;if x+w<=left || x>=size.width{continue};let k=r*p.tps.count+c;let cell=seat.phaseCell(k,phaseFilter);let corr=seat.correction(k)
-                        var value=number(cell.mean),hint=afrHint(seat.phaseCell(k,1),seat.afrTargets[k],thai)
+                        var value=number(cell.mean),hint=seat.simActive ? "SIM" : afrHint(seat.phaseCell(k,1),seat.afrTargets[k],thai)
                         if mapTab==1 {value=number(seat.afrTargets[k]);hint=tr("เป้าหมาย","Target")}
                         if mapTab==2 {value=corr.map{String(format:"%+.2f%%",$0)} ?? "--";hint=tr("ทฤษฎี","Theoretical")}
                         if mapTab>=3 {value=maps.indices.contains(mapChoice) && maps[mapChoice].values.indices.contains(k) ? String(format:mapTab==3 ? "%.3f":"%.2f",maps[mapChoice].values[k]) : "--";hint=""}
@@ -1694,7 +1746,7 @@ private struct PhiLinUpdateCenter: View {
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
         guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.24"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.25"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
         return c.url
     }
     var body: some View {

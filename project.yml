@@ -16,6 +16,22 @@ targets:
         buildPhase: resources
       - path: adv160_reference.json
         buildPhase: resources
+      - path: offline_pairs_0.json
+        buildPhase: resources
+      - path: offline_pairs_1.json
+        buildPhase: resources
+      - path: offline_pairs_2.json
+        buildPhase: resources
+      - path: offline_pairs_3.json
+        buildPhase: resources
+      - path: offline_pairs_4.json
+        buildPhase: resources
+      - path: offline_pairs_5.json
+        buildPhase: resources
+      - path: offline_pairs_6.json
+        buildPhase: resources
+      - path: offline_pairs_7.json
+        buildPhase: resources
       - path: Assets.xcassets
         buildPhase: resources
     settings:

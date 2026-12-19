@@ -9,6 +9,7 @@ import Darwin
 import WebKit
 import CryptoKit
 import CoreBluetooth
+import UniformTypeIdentifiers
 
 final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
@@ -121,7 +122,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.21", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.22", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -530,7 +531,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                  } else { ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.21").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.22").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -569,7 +570,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.21").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.22").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -1343,6 +1344,130 @@ private struct SeatSerialMonitor: View {
         } message:{ Text(tr("จะพักการอ่าน K-Line ชั่วคราว ไม่เขียน ECU","Temporarily pauses K-Line telemetry. No ECU write.")) }
     }
 }
+
+private final class SeatNativeOTA:NSObject,ObservableObject,URLSessionTaskDelegate {
+    @Published var busy=false
+    @Published var progress:Double=0
+    @Published var name=""
+    @Published var version=0
+    @Published var digest=""
+    @Published var state="idle"
+    @Published var httpCode=0
+    @Published var reply=""
+    private var image:Data?
+    private var session:URLSession?
+    static let maxBytes=1966080
+    private static func validated(_ data:Data)->Int? {
+        let b=Array(data)
+        guard b.count>=1024,b.count<=maxBytes,b[0]==0xe9,b[12]==0,b[13]==0,b[23]==1,b[1]>0,b[1]<=16 else{return nil}
+        var cursor=24,checksum:UInt8=0xef
+        for _ in 0..<Int(b[1]) {
+            guard cursor<=b.count-8 else{return nil}
+            let len=Int(b[cursor+4]) | (Int(b[cursor+5])<<8) | (Int(b[cursor+6])<<16) | (Int(b[cursor+7])<<24)
+            cursor+=8
+            guard len>=0,len<=b.count-cursor else{return nil}
+            for i in cursor..<cursor+len{checksum ^= b[i]}
+            cursor+=len
+        }
+        let end=((cursor+16)/16)*16
+        guard end>0,end+32==b.count,b[end-1]==checksum,Array(SHA256.hash(data:data.prefix(end)))==Array(b[end..<end+32]) else{return nil}
+        let prefix=Data("PHILIN_SEAT_CODE=".utf8)
+        var pos=0, versions=Set<Int>()
+        while pos<data.count,let r=data.range(of:prefix,options:[],in:pos..<data.count) {
+            pos=r.upperBound
+            if pos+6<=b.count,b[pos+5]==59,b[pos..<pos+5].allSatisfy({$0>=48 && $0<=57}),let v=Int(String(decoding:b[pos..<pos+5],as:UTF8.self)),v>=201 {versions.insert(v)}
+        }
+        return versions.count==1 ? versions.first:nil
+    }
+    func select(_ url:URL) {
+        guard !busy else{return}
+        image=nil;name="";version=0;digest="";httpCode=0;reply="";progress=0
+        let scoped=url.startAccessingSecurityScopedResource();defer{if scoped{url.stopAccessingSecurityScopedResource()}}
+        do {
+            let h=try FileHandle(forReadingFrom:url);defer{try? h.close()}
+            let data=try h.read(upToCount:Self.maxBytes+1) ?? Data()
+            guard let v=Self.validated(data) else{state="invalid";return}
+            image=data;name=url.lastPathComponent;version=v;digest=SHA256.hash(data:data).map{String(format:"%02x",$0)}.joined();state="ready"
+        } catch {state="invalid"}
+    }
+    func fileError(){if !busy{state="invalid"}}
+    func start(_ password:String){
+        guard !busy,let img=image,version>=201,!password.isEmpty else{return}
+        busy=true;progress=0;state="checking";httpCode=0;reply=""
+        let configuration=URLSessionConfiguration.ephemeral
+        configuration.allowsCellularAccess=false;configuration.timeoutIntervalForRequest=180;configuration.timeoutIntervalForResource=240;configuration.urlCache=nil;configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        let session=URLSession(configuration:configuration,delegate:self,delegateQueue:nil);self.session=session
+        let auth="Basic "+Data(("admin:"+password).utf8).base64EncodedString()
+        var req=URLRequest(url:URL(string:"http://192.168.4.1/seat-update")!);req.setValue(auth,forHTTPHeaderField:"Authorization")
+        session.dataTask(with:req){[weak self] data,response,error in
+            guard let self=self else{return}
+            guard error==nil,let result=response as? HTTPURLResponse else{self.finish("network",0,"");return}
+            guard result.statusCode==200 else{self.finish("preflightHTTP",result.statusCode,"");return}
+            guard let data=data,data.count<=65536,let page=String(data:data,encoding:.utf8),page.contains("PhiLin Seat OTA"),page.contains("ADV_SEAT V") else{self.finish("wrongTarget",result.statusCode,"");return}
+            let boundary="PhiLin-"+UUID().uuidString
+            let prefix=Data(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"firmware\"; filename=\"seat.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n").utf8)
+            let suffix=Data(("\r\n--"+boundary+"--\r\n").utf8)
+            var body=prefix;body.append(img);body.append(suffix)
+            var upload=URLRequest(url:URL(string:"http://192.168.4.1/update")!)
+            upload.httpMethod="POST";upload.setValue(auth,forHTTPHeaderField:"Authorization");upload.setValue("seat-update",forHTTPHeaderField:"X-PhiLin-OTA")
+            upload.setValue("multipart/form-data; boundary="+boundary,forHTTPHeaderField:"Content-Type");upload.setValue(String(body.count),forHTTPHeaderField:"Content-Length")
+            DispatchQueue.main.async{self.state="uploading"}
+            session.uploadTask(with:upload,from:body){[weak self] d,r,e in
+                guard let self=self else{return}
+                guard e==nil,let response=r as? HTTPURLResponse else{self.finish("uncertain",0,"");return}
+                let raw=String(decoding:(d ?? Data()).prefix(64),as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
+                let safe=["OK","FAILED","DENIED"].contains(raw) ? raw:""
+                self.finish(response.statusCode==200 && raw=="OK" ? "success":"uploadHTTP",response.statusCode,safe)
+            }.resume()
+        }.resume()
+    }
+    private func finish(_ state:String,_ code:Int,_ reply:String){
+        DispatchQueue.main.async{self.state=state;self.httpCode=code;self.reply=reply;self.busy=false;self.session?.finishTasksAndInvalidate();self.session=nil}
+    }
+    func urlSession(_ session:URLSession,task:URLSessionTask,willPerformHTTPRedirection response:HTTPURLResponse,newRequest request:URLRequest,completionHandler:@escaping (URLRequest?)->Void){completionHandler(nil)}
+    func urlSession(_ session:URLSession,task:URLSessionTask,didSendBodyData bytesSent:Int64,totalBytesSent:Int64,totalBytesExpectedToSend:Int64){if totalBytesExpectedToSend>0{DispatchQueue.main.async{self.progress=min(1,Double(totalBytesSent)/Double(totalBytesExpectedToSend))}}}
+}
+private struct SeatNativeOTAPanel:View {
+    @StateObject private var ota=SeatNativeOTA()
+    let thai:Bool;let accent:Color
+    @State private var choose=false
+    @State private var confirm=false
+    @State private var password=""
+    func tr(_ th:String,_ en:String)->String{thai ? th:en}
+    func msg()->String{
+        switch ota.state {
+        case "invalid":return tr("ไฟล์ไม่ผ่านการตรวจ ESP32 Seat / checksum","Invalid ESP32 Seat image / checksum")
+        case "ready":return tr("ตรวจไฟล์ผ่าน • พร้อมส่ง","Image verified • Ready")
+        case "checking":return tr("ตรวจว่าเป็นหน้า OTA ใต้เบาะ…","Checking seat OTA endpoint…")
+        case "wrongTarget":return tr("ไม่ใช่หน้า PhiLin Seat OTA • หยุดส่ง","Not PhiLin Seat OTA • Upload stopped")
+        case "network":return tr("เชื่อมเว็บไม่ได้ • ตรวจ Wi-Fi และสิทธิ์เครือข่ายในเครื่อง","Cannot connect • Check Wi-Fi and local-network permission")
+        case "preflightHTTP":return tr("ตรวจหน้า OTA ไม่ผ่าน","OTA preflight failed")+" • HTTP "+String(ota.httpCode)
+        case "uploading":return tr("กำลังส่ง/รอกล่องตรวจไฟล์ • ห้ามตัดไฟ","Uploading / awaiting verification • Do not cut power")
+        case "uploadHTTP":return tr("กล่องปฏิเสธไฟล์","Seat rejected upload")+" • HTTP "+String(ota.httpCode)+" "+ota.reply
+        case "success":return tr("กล่องตอบ OK • รอรีบูตแล้วเชื่อม BLE ตรวจเวอร์ชัน","Seat returned OK • Wait for reboot and verify BLE version")
+        case "uncertain":return tr("การเชื่อมต่อขาด • ห้ามส่งซ้ำจนกว่าจะตรวจเวอร์ชัน","Connection interrupted • Check version before retrying")
+        default:return ""
+        }
+    }
+    var body:some View{
+        VStack(alignment:.leading,spacing:10){
+            Text(tr("อัปเดตโดยตรงจากแอป","Direct update from app")).font(.headline).foregroundColor(accent)
+            Text(tr("เชื่อม Wi-Fi PhiLin-SEAT-UPDATE ก่อน • แสดงรหัส HTTP เมื่อเกิดข้อผิดพลาด","Join PhiLin-SEAT-UPDATE Wi-Fi first • Shows HTTP response on failure")).font(.caption)
+            Button(tr("เลือกไฟล์เฟิร์มแวร์ .bin","Select firmware .bin")){choose=true}.disabled(ota.busy).buttonStyle(.bordered)
+            if !ota.name.isEmpty {Text(ota.name+" • V"+String(ota.version/100)+"."+String(ota.version%100)).font(.caption);Text("SHA-256: "+ota.digest).font(.system(size:10,design:.monospaced)).textSelection(.enabled)}
+            SecureField(tr("รหัส OTA (admin)","OTA password (admin)"),text:$password).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().disabled(ota.busy)
+            Button(tr("ส่งเฟิร์มแวร์","Upload firmware")){confirm=true}.buttonStyle(.borderedProminent).disabled(ota.busy || ota.version==0 || password.isEmpty || ota.state=="success" || ota.state=="uncertain")
+            if ota.busy{ProgressView(value:ota.progress);Text(String(Int(ota.progress*100))+"%").font(.caption)}
+            Text(msg()).font(.caption).foregroundColor(ota.state=="success" || ota.state=="ready" ? .green: .orange).textSelection(.enabled)
+        }.padding(10).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
+        .fileImporter(isPresented:$choose,allowedContentTypes:[.data]){r in switch r{case .success(let url):ota.select(url);case .failure:ota.fileError()}}
+        .alert(tr("ยืนยันเฟิร์มแวร์ใต้เบาะ","Confirm seat firmware"),isPresented:$confirm){
+            Button(tr("อัปเดต","Update")){ota.start(password);password=""}
+            Button(tr("ยกเลิก","Cancel"),role:.cancel){}
+        } message:{Text(tr("ดับเครื่อง เปิดไฟเลี้ยงคงที่ และอยู่ในหน้า OTA ใต้เบาะ • ห้ามตัดไฟขณะส่ง","Engine off, stable power, seat OTA mode • Do not cut power during upload"))}
+    }
+}
+
 private struct SeatUpdateHelp: View {
     let thai:Bool;let accent:Color;let version:String
     func tr(_ th:String,_ en:String)->String{thai ? th:en}
@@ -1354,6 +1479,7 @@ private struct SeatUpdateHelp: View {
         Link(tr("เปิดหน้าอัปเดตใต้เบาะ","Open seat updater"),destination:URL(string:"http://192.168.4.1/seat-update")!).buttonStyle(.bordered)
         Text(tr("รองรับ V2.1 ขึ้นไป • หน้าอัปเดตเปิดในเบราว์เซอร์ • ใช้รหัส OTA เดิม","V2.1+ • Opens in browser • Use existing OTA credentials")).font(.caption)
         Text(tr("หลังบอร์ดเริ่มใหม่ ให้เชื่อม BLE แล้วตรวจเวอร์ชันอีกครั้ง","Reconnect BLE after reboot and verify firmware version.")).font(.caption)
+        SeatNativeOTAPanel(thai:thai,accent:accent)
     }.tint(accent)}
 }
 
@@ -1535,7 +1661,7 @@ private struct PhiLinUpdateCenter: View {
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
         guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.21"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.22"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
         return c.url
     }
     var body: some View {

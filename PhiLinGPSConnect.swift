@@ -121,7 +121,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.20", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.21", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -266,6 +266,8 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     static let monitorUUID=CBUUID(string:"6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
     static let commandUUID=CBUUID(string:"6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
     @Published var monitorLog=""
+    @Published var monitorHistory:[String]=[]
+    func rememberMonitorCommand(_ cmd:String){ if monitorHistory.last != cmd {monitorHistory.append(cmd);if monitorHistory.count>30{monitorHistory.removeFirst(monitorHistory.count-30)}} }
     @Published var monitorReady=false
     @Published var monitorIssue=false
     @Published var monitorVersion=0
@@ -528,7 +530,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                  } else { ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.20").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.21").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -567,7 +569,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.20").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.21").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -1258,6 +1260,48 @@ private struct SeatSerialMonitor: View {
     let accent:Color
     @State private var confirmID=false
     @State private var copied=false
+    @State private var command=""
+    @State private var draft=""
+    @State private var historyIndex:Int?=nil
+    @State private var feedback=""
+    @State private var typedId=false
+    func recall(_ previous:Bool) {
+        guard !seat.monitorHistory.isEmpty else{return}
+        if previous {
+            if historyIndex==nil{draft=command}
+            let i=max(0,(historyIndex ?? seat.monitorHistory.count)-1)
+            historyIndex=i;command=seat.monitorHistory[i]
+        }else if let i=historyIndex {
+            if i+1<seat.monitorHistory.count {historyIndex=i+1;command=seat.monitorHistory[i+1]}
+            else {historyIndex=nil;command=draft}
+        }
+    }
+    func accepted(_ canonical:String) {seat.rememberMonitorCommand(canonical);command="";historyIndex=nil;draft="";feedback=""}
+    func typedSend() {
+        let entered=command.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ").lowercased()
+        if entered.isEmpty{return}
+        if entered=="help" {accepted("help");feedback="help";return}
+        if entered=="clear" {seat.clearMonitor();accepted("clear");return}
+        let wire:String,canonical:String
+        switch entered {
+        case "status","d:status":wire="D:STATUS";canonical="status"
+        case "system","d:system":wire="D:SYSTEM";canonical="system"
+        case "identify parked","d:id:parked":wire="D:ID:PARKED";canonical="identify parked"
+        default:feedback="unknown";return
+        }
+        guard seat.monitorCanCommand else{feedback="unavailable";return}
+        if wire=="D:ID:PARKED"{typedId=true;confirmID=true;return}
+        seat.monitorCommand(wire);accepted(canonical);feedback="requested"
+    }
+    func message()->String {
+        switch feedback {
+        case "help":return tr("คำสั่ง: status • system • identify parked • help • clear","Commands: status • system • identify parked • help • clear")
+        case "unknown":return tr("ไม่รองรับคำสั่งนี้ • พิมพ์ help ดูคำสั่ง","Unsupported command • Type help for commands")
+        case "unavailable":return tr("ยังส่งไม่ได้ • เชื่อม Seat V2.6 และรอ BLE พร้อม","Cannot send • Connect Seat V2.6 and wait for BLE")
+        case "requested":return tr("ขอส่งคำสั่งแล้ว • รอผลใน Log","Command queued • Await log response")
+        default:return ""
+        }
+    }
     func tr(_ th:String,_ en:String)->String{thai ? th:en}
     var body:some View {
         VStack(alignment:.leading,spacing:10){
@@ -1277,16 +1321,25 @@ private struct SeatSerialMonitor: View {
                 .frame(height:206).padding(8).background(Color.black.opacity(0.4)).cornerRadius(10)
                 .onChange(of:seat.monitorLog){_ in reader.scrollTo("logEnd",anchor:.bottom)}
             }
+            HStack(spacing:6) {
+                Button{recall(true)}label:{Image(systemName:"chevron.up")}.accessibilityLabel(tr("คำสั่งก่อนหน้า","Previous command")).disabled(seat.monitorHistory.isEmpty || historyIndex==0)
+                Button{recall(false)}label:{Image(systemName:"chevron.down")}.accessibilityLabel(tr("คำสั่งถัดไป","Next command")).disabled(historyIndex==nil)
+                TextField(tr("พิมพ์คำสั่ง เช่น status","Type a command, e.g. status"),text:$command)
+                    .font(.system(size:14,design:.monospaced)).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable).submitLabel(.send).onSubmit{typedSend()}
+                Button(tr("ส่ง","Send")){typedSend()}.disabled(command.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+            }.buttonStyle(.bordered)
+            Text("status  •  system  •  identify parked  •  help  •  clear").font(.caption.monospaced())
+            if !feedback.isEmpty{Text(message()).font(.caption).foregroundColor(feedback=="unknown" || feedback=="unavailable" ? .orange : accent)}
             if seat.monitorVersion>=206 {
-                HStack { Button(tr("สถานะ","Status")){seat.monitorCommand("D:STATUS")};Button(tr("ข้อมูลระบบ","System")){seat.monitorCommand("D:SYSTEM")};Button(tr("ทดสอบอ่าน ECU","Test ECU ID")){confirmID=true} }.buttonStyle(.bordered).disabled(!seat.monitorCanCommand)
+                HStack { Button(tr("สถานะ","Status")){seat.monitorCommand("D:STATUS")};Button(tr("ข้อมูลระบบ","System")){seat.monitorCommand("D:SYSTEM")};Button(tr("ทดสอบอ่าน ECU","Test ECU ID")){typedId=false;confirmID=true} }.buttonStyle(.bordered).disabled(!seat.monitorCanCommand)
                 Text(tr("อ่านอย่างเดียว • จอดรถ ดับเครื่อง ปิดเกจก่อนทดสอบ","Read-only • Park, engine off, turn gauge off before test")).font(.caption).foregroundColor(.orange)
             } else {
                 Text(tr("V2.5 รับ Log ได้ • คำสั่งทดสอบต้องใช้ Seat V2.6","V2.5 supports logs • Test commands require Seat V2.6")).font(.caption)
             }
         }.onAppear{seat.openMonitor()}.onDisappear{seat.closeMonitor()}
         .alert(tr("ยืนยันว่ารถจอดและดับเครื่องแล้ว","Confirm vehicle is parked and engine off"),isPresented:$confirmID){
-            Button(tr("ทดสอบอ่าน","Read test")){seat.monitorCommand("D:ID:PARKED")}
-            Button(tr("ยกเลิก","Cancel"),role:.cancel){}
+            Button(tr("ทดสอบอ่าน","Read test")){if seat.monitorCanCommand{seat.monitorCommand("D:ID:PARKED");if typedId{accepted("identify parked");feedback="requested"}}else{feedback="unavailable"};typedId=false}
+            Button(tr("ยกเลิก","Cancel"),role:.cancel){typedId=false}
         } message:{ Text(tr("จะพักการอ่าน K-Line ชั่วคราว ไม่เขียน ECU","Temporarily pauses K-Line telemetry. No ECU write.")) }
     }
 }
@@ -1482,7 +1535,7 @@ private struct PhiLinUpdateCenter: View {
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
         guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.20"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.21"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
         return c.url
     }
     var body: some View {

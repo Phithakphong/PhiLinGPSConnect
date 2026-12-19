@@ -122,7 +122,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.22", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.23", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -531,7 +531,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                  } else { ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.22").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.23").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -570,7 +570,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.22").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.23").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -1266,6 +1266,8 @@ private struct SeatSerialMonitor: View {
     @State private var historyIndex:Int?=nil
     @State private var feedback=""
     @State private var typedId=false
+    @State private var followLog=true
+    @FocusState private var commandFocused:Bool
     func recall(_ previous:Bool) {
         guard !seat.monitorHistory.isEmpty else{return}
         if previous {
@@ -1279,6 +1281,7 @@ private struct SeatSerialMonitor: View {
     }
     func accepted(_ canonical:String) {seat.rememberMonitorCommand(canonical);command="";historyIndex=nil;draft="";feedback=""}
     func typedSend() {
+        commandFocused=false
         let entered=command.split(whereSeparator:{$0.isWhitespace}).joined(separator:" ").lowercased()
         if entered.isEmpty{return}
         if entered=="help" {accepted("help");feedback="help";return}
@@ -1311,23 +1314,29 @@ private struct SeatSerialMonitor: View {
             Text(seat.monitorReady ? tr("รับ Log ผ่าน Bluetooth แล้ว","Receiving logs over Bluetooth"):tr("เชื่อมใต้เบาะจากหน้าหลักและรอ Log","Connect seat from Home and wait for logs")).foregroundColor(seat.monitorReady ? .green: .orange)
             if seat.monitorIssue {Text(tr("การรับส่ง BLE มีปัญหา • ปิดหน้าแล้วเปิดใหม่","BLE operation failed • Reopen monitor")).foregroundColor(.orange).font(.caption)}
             HStack {
-                Button(tr("คัดลอก","Copy")){UIPasteboard.general.string=seat.monitorLog;copied=true}.disabled(seat.monitorLog.isEmpty)
+                Button(tr("คัดลอกทั้งหมด","Copy all")){commandFocused=false;UIPasteboard.general.string=seat.monitorLog;copied=true}.disabled(seat.monitorLog.isEmpty)
                 ShareLink(item:seat.monitorLog){Text(tr("แชร์ Log","Share log"))}.disabled(seat.monitorLog.isEmpty)
                 Button(tr("ล้าง","Clear")){seat.clearMonitor();copied=false}
+                Button(followLog ? tr("พักเลื่อน","Pause scroll"):tr("ตาม Log","Follow log")){commandFocused=false;followLog.toggle()}
                 Spacer()
             }.buttonStyle(.bordered)
             if copied {Text(tr("คัดลอก Log แล้ว","Log copied")).font(.caption)}
             ScrollViewReader { reader in
                 ScrollView { VStack(alignment:.leading){Text(verbatim:seat.monitorLog.isEmpty ? tr("รอข้อความจากใต้เบาะ…","Waiting for seat messages…"):seat.monitorLog).font(.system(size:12,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading);Color.clear.frame(height:1).id("logEnd")} }
                 .frame(height:206).padding(8).background(Color.black.opacity(0.4)).cornerRadius(10)
-                .onChange(of:seat.monitorLog){_ in reader.scrollTo("logEnd",anchor:.bottom)}
+                .simultaneousGesture(TapGesture().onEnded{commandFocused=false})
+                .simultaneousGesture(DragGesture(minimumDistance:12).onChanged{_ in commandFocused=false;followLog=false})
+                .onChange(of:seat.monitorLog){_ in if followLog && !commandFocused {reader.scrollTo("logEnd",anchor:.bottom)}}
+                .onChange(of:followLog){enabled in if enabled {reader.scrollTo("logEnd",anchor:.bottom)}}
+                .onAppear{if followLog {reader.scrollTo("logEnd",anchor:.bottom)}}
             }
             HStack(spacing:6) {
                 Button{recall(true)}label:{Image(systemName:"chevron.up")}.accessibilityLabel(tr("คำสั่งก่อนหน้า","Previous command")).disabled(seat.monitorHistory.isEmpty || historyIndex==0)
                 Button{recall(false)}label:{Image(systemName:"chevron.down")}.accessibilityLabel(tr("คำสั่งถัดไป","Next command")).disabled(historyIndex==nil)
                 TextField(tr("พิมพ์คำสั่ง เช่น status","Type a command, e.g. status"),text:$command)
-                    .font(.system(size:14,design:.monospaced)).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable).submitLabel(.send).onSubmit{typedSend()}
+                    .font(.system(size:14,design:.monospaced)).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable).focused($commandFocused).submitLabel(.send).onSubmit{typedSend()}
                 Button(tr("ส่ง","Send")){typedSend()}.disabled(command.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                Button{commandFocused=false}label:{Image(systemName:"keyboard.chevron.compact.down")}.accessibilityLabel(tr("ซ่อนแป้นพิมพ์","Hide keyboard"))
             }.buttonStyle(.bordered)
             Text("status  •  system  •  identify parked  •  help  •  clear").font(.caption.monospaced())
             if !feedback.isEmpty{Text(message()).font(.caption).foregroundColor(feedback=="unknown" || feedback=="unavailable" ? .orange : accent)}
@@ -1337,7 +1346,7 @@ private struct SeatSerialMonitor: View {
             } else {
                 Text(tr("V2.5 รับ Log ได้ • คำสั่งทดสอบต้องใช้ Seat V2.6","V2.5 supports logs • Test commands require Seat V2.6")).font(.caption)
             }
-        }.onAppear{seat.openMonitor()}.onDisappear{seat.closeMonitor()}
+        }.onAppear{seat.openMonitor()}.onDisappear{commandFocused=false;seat.closeMonitor()}
         .alert(tr("ยืนยันว่ารถจอดและดับเครื่องแล้ว","Confirm vehicle is parked and engine off"),isPresented:$confirmID){
             Button(tr("ทดสอบอ่าน","Read test")){if seat.monitorCanCommand{seat.monitorCommand("D:ID:PARKED");if typedId{accepted("identify parked");feedback="requested"}}else{feedback="unavailable"};typedId=false}
             Button(tr("ยกเลิก","Cancel"),role:.cancel){typedId=false}
@@ -1661,7 +1670,7 @@ private struct PhiLinUpdateCenter: View {
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
         guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.22"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.23"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
         return c.url
     }
     var body: some View {
@@ -1712,7 +1721,8 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
      let slim:[[String:Any]]=models.map{["id":$0.id,"name":$0.name,"family":$0.family,"ecuCode":$0.ecuCode,"hasBin":$0.hasBin,"hasXdf":$0.hasXdf]}
      let data=(try? JSONSerialization.data(withJSONObject:slim)) ?? Data("[]".utf8)
      let pair=Self.saved()
-     let html=Self.html.replacingOccurrences(of:"__TH__",with:thai ? "true":"false").replacingOccurrences(of:"__MODELS_B64__",with:data.base64EncodedString()).replacingOccurrences(of:"__BASE_B64__",with:Data((pair["base"] ?? UserDefaults.standard.string(forKey:"ecuAPIBase") ?? "").utf8).base64EncodedString()).replacingOccurrences(of:"__KEY_B64__",with:Data((pair["key"] ?? "").utf8).base64EncodedString())
+     let photos=Bundle.main.url(forResource:"vehicle_photos",withExtension:"json").flatMap{try? Data(contentsOf:$0)} ?? Data("{}".utf8)
+     let html=Self.html.replacingOccurrences(of:"__TH__",with:thai ? "true":"false").replacingOccurrences(of:"__MODELS_B64__",with:data.base64EncodedString()).replacingOccurrences(of:"__PHOTOS_B64__",with:photos.base64EncodedString()).replacingOccurrences(of:"__BASE_B64__",with:Data((pair["base"] ?? UserDefaults.standard.string(forKey:"ecuAPIBase") ?? "").utf8).base64EncodedString()).replacingOccurrences(of:"__KEY_B64__",with:Data((pair["key"] ?? "").utf8).base64EncodedString())
      web.loadHTMLString(html,baseURL:nil);return web
  }
  static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator){uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneCloud")}
@@ -1731,7 +1741,7 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
 .vehicleSection{padding:2px 0 8px}
 .vehicleSection h3{position:sticky;top:0;z-index:1;background:#101d2d;margin:0 0 5px;padding:6px 2px;font-size:13px;color:#78d7ff;border-bottom:1px solid #31506a}
 .vehicleCards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-.vehicleCard{display:flex;gap:7px;align-items:center;text-align:left;min-height:82px;padding:6px;white-space:normal;overflow:hidden}
+.vehicleCard{display:flex;gap:7px;align-items:center;text-align:left;min-height:82px;min-width:0;padding:6px;white-space:normal;overflow:hidden}
 .vehicleCard img,.vehicleFallback{width:37%;height:69px;flex:none;object-fit:contain;background:#eaf1f6;border-radius:6px}
 .vehicleFallback{display:grid;place-items:center;background:#17334a;color:#7dd3fc;font-size:22px}
 .vehicleCard .meta{min-width:0;flex:1}
@@ -1776,6 +1786,7 @@ $('tables').onchange=()=>{chosen.clear();render()};for(let k of ['current','refe
 
 const decode64=s=>new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0)));
 let modelCatalog=[];try{modelCatalog=JSON.parse(decode64('__MODELS_B64__'))}catch(e){}
+let localPhotoMap={},localVehiclePhotos={};try{let p=JSON.parse(decode64('__PHOTOS_B64__'));localPhotoMap=p.image_map||{};localVehiclePhotos=p.images||{}}catch(e){}
 let activeModel=null,pickModel=null,cloudFiles=[],cloudBusy=false,cloudCatalogBusy=false,photoMap={},vehiclePhotos={};
 const ct={cloudTitle:tr('เลือกรุ่นรถ / รหัส ECU','Select vehicle / ECU'),cloudBack:tr('เลือกรุ่นอื่น','Other model'),cloudClose:tr('ปิด','Close'),configTitle:tr('ตั้งค่า Cloud','Cloud settings'),connectCloud:tr('เชื่อมต่อ','Connect'),refreshCloud:tr('รีเฟรช','Refresh'),openCloud:tr('เลือกรถ / คลัง Cloud','Vehicle / Cloud library'),activeModel:tr('ยังไม่ได้เลือกรถ','No vehicle selected'),binLabel:'BIN',xdfLabel:'XDF',stockLabel:tr('BIN อ้างอิง (ไม่บังคับ)','Reference BIN (optional)'),loadPair:tr('เปิดตาราง','Open map'),uploadTitle:tr('เพิ่มไฟล์ของรุ่นนี้ขึ้น Cloud','Upload file for this model'),uploadButton:tr('อัปโหลดไฟล์','Upload file'),archiveTitle:tr('นำเข้าคลังเดิม (ZIP)','Import existing archive (ZIP)'),archiveButton:tr('นำเข้าฐานข้อมูล','Import database'),archiveHint:tr('ใช้ ZIP ฐานข้อมูลหรือ ZIP รูปรถที่ได้รับอนุญาต • ไม่เขียนทับคลังเดิม','Authorized database or photo ZIP • No overwrite')};for(const k in ct)$(k).textContent=ct[k];
 $('modelSearch').placeholder=tr('ค้นหาชื่อรถ / ปี / รหัส ECU','Search name / year / ECU');$('familyFilter').setAttribute('aria-label',tr('ตระกูลรถ','Vehicle family'));$('cloudKey').placeholder=tr('รหัส API ส่วนตัว','Private API key');
@@ -1805,7 +1816,7 @@ function drawModels(){
    let cards=document.createElement('div');cards.className='vehicleCards';
    for(const m of ms){
      let b=document.createElement('button');b.className='vehicleCard';b.disabled=cloudBusy;
-     let src=vehiclePhotos[photoMap[m.id]];
+     let src=localVehiclePhotos[localPhotoMap[m.id]]||vehiclePhotos[photoMap[m.id]];
      if(typeof src==='string'&&/^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(src)){let im=document.createElement('img');im.src=src;im.alt=m.name;im.loading='lazy';b.append(im)}
      else{let icon=document.createElement('span');icon.className='vehicleFallback';icon.textContent='🏍';icon.setAttribute('aria-label',tr('ไม่มีรูปประจำรุ่น','No model photo'));b.append(icon)}
      let meta=document.createElement('span');meta.className='meta';let title=document.createElement('strong'),sub=document.createElement('small'),badges=document.createElement('span');
@@ -1821,7 +1832,7 @@ async function refreshCatalog(){
  cloudCatalogBusy=true;try{let d=await(await api('/v1/cloud/catalog')).json();
  if(Array.isArray(d.models)&&d.models.length){const byID=new Map(modelCatalog.map(m=>[m.id,m]));for(const m of d.models)if(m&&typeof m.id==='string')byID.set(m.id,{...byID.get(m.id),...m});modelCatalog=[...byID.values()]}
  $('offline').textContent=tr('Cloud เชื่อมแล้ว • จำลองเท่านั้น','Cloud online • Preview only');photoMap=d.image_map||{};vehiclePhotos=d.images||{};drawModels();
- }catch(e){$('offline').textContent=words.offline;if(/401|403/.test(e.message)){$('cloudConfig').open=true;cs(tr('ตรวจสอบรหัส API อีกครั้ง','Check API key'));return}if(!pickModel)cs(tr('ใช้รายการในแอป • ยังโหลดรูปจาก Cloud ไม่สำเร็จ','Using local catalog • Cloud photos unavailable'))}
+ }catch(e){$('offline').textContent=words.offline;if(/401|403/.test(e.message)){$('cloudConfig').open=true;cs(tr('ตรวจสอบรหัส API อีกครั้ง','Check API key'));return}if(!pickModel)cs(tr('ใช้รายการและรูปที่มีในแอป • Cloud ยังไม่พร้อม','Using bundled catalog and photos • Cloud unavailable'))}
  finally{cloudCatalogBusy=false}
 }
 

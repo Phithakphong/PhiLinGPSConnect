@@ -122,7 +122,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.26", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.27", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -389,6 +389,8 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var afrSamples: [Double?] = []
     @Published var afrCells: [Int: AFRCell] = [:]
     @Published var phaseCells: [Int: [Int: AFRCell]] = [:]
+    private var seenReplayFrames=Set<String>()
+    @Published var simPreviewTarget:Double?
     private var phasePrevious: (Date,Double,Double)?
     private var steadySince: Date?
     private func phase(_ rpm:Double,_ tps:Double)->Int {
@@ -407,7 +409,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var compareMessage = ""
     private var lastComparedSample = Date.distantPast
     private var compareURL: URL?
-    func clearAFR() { afrSamples=[]; afrCells=[:]; phaseCells=[:]; phasePrevious=nil;steadySince=nil; afrTargets=[:]; comparison=[]; compareURL=nil; lastComparedSample = lastSample; compareMessage="" }
+    func clearAFR() { seenReplayFrames.removeAll();simPreviewTarget=nil;afrSamples=[]; afrCells=[:]; phaseCells=[:]; phasePrevious=nil;steadySince=nil; afrTargets=[:]; comparison=[]; compareURL=nil; lastComparedSample = lastSample; compareMessage="" }
     func captureReference(_ raw: String, thai: Bool) {
         guard state == "live", Date().timeIntervalSince(lastSample)<1, let est=values["afr"], let rpm=values["rpm"], let tps=values["tps_pct"], lastComparedSample != lastSample else { compareMessage=thai ? "รอเฟรม AFR ใหม่ที่ใช้ได้" : "Wait for a fresh valid AFR frame"; return }
         guard let ref=Double(raw.replacingOccurrences(of:",",with:".")), ref.isFinite, (8...25).contains(ref), comparison.count<10000 else { compareMessage=thai ? "กรอก AFR อ้างอิง 8–25 (สูงสุด 10,000 คู่)" : "Enter reference AFR 8–25 (max 10,000 pairs)"; return }
@@ -421,12 +423,38 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         afrSamples.append(x["afr"]);if afrSamples.count>120{afrSamples.removeFirst()}
         guard let rpm=x["rpm"],let tps=x["tps_pct"],rpm.isFinite,tps.isFinite,rpm>0,(0...100).contains(tps) else {phasePrevious=nil;steadySince=nil;return}
         let ph=phase(rpm,tps)
+        if simActive && x["replay"]==1,let session=x["source_session"],let elapsed=x["source_elapsed"] {guard seenReplayFrames.insert("\(session):\(elapsed)").inserted else{return}}
         guard let a=x["afr"],a.isFinite,(8...25).contains(a),let inj=x["inj_ms"],inj>0,let key=afrProfile?.bin(rpm,tps) else{return}
         func add(_ old:AFRCell)->AFRCell {var cell=old;guard cell.count<1000000 else{return cell};cell.count+=1;cell.sum+=a;cell.sumSq+=a*a
             if let map=x["map_kpa"],map.isFinite {cell.mapCount+=1;cell.mapSum+=map};cell.injCount+=1;cell.injSum+=inj;return cell}
         afrCells[key]=add(afrCells[key] ?? AFRCell());var group=phaseCells[ph] ?? [:];group[key]=add(group[key] ?? AFRCell());phaseCells[ph]=group
     }
 
+    func previewDelta(_ k:Int,_ phase:Int)->Double? {
+        let c=phaseCell(k,phase)
+        if simActive {guard let a=c.mean,let t=afrTargets[k] ?? simPreviewTarget else{return nil};return a-t}
+        guard correction(k) != nil,let a=phaseCell(k,1).mean,let t=afrTargets[k] else{return nil};return a-t
+    }
+    func afrReportFolder() throws -> URL {
+        let u=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("PhiLinAFRReports",isDirectory:true)
+        try FileManager.default.createDirectory(at:u,withIntermediateDirectories:true);return u
+    }
+    func afrReports()->[URL] {((try? FileManager.default.contentsOfDirectory(at:afrReportFolder(),includingPropertiesForKeys:nil)) ?? []).filter{$0.pathExtension=="csv"}.sorted{$0.lastPathComponent>$1.lastPathComponent}}
+    func saveAFRReport() throws -> URL {
+        guard let p=afrProfile else {throw CocoaError(.fileWriteUnknown)}
+        let source=simActive ? "SIM":"LIVE_ESTIMATED"
+        let u=try afrReportFolder().appendingPathComponent(source+"_AFR_"+String(Int(Date().timeIntervalSince1970))+"_"+UUID().uuidString.prefix(6)+".csv")
+        var out="source,ecu,rpm,tps_pct,phase,n,mean_afr,sd,target,delta,steady_theoretical_pct,map_kpa,inj_ms,reference_afr,reference_n\n"
+        func f(_ v:Double?)->String {v.map{String(format:"%.5f",$0)} ?? ""}
+        let phases=["all","steady","opening","closing","uncertain"]
+        for r in p.rpm.indices {for col in p.tps.indices {let k=r*p.tps.count+col
+            for ph in 0..<5 {let c=phaseCell(k,ph);let target=afrTargets[k] ?? (simActive ? simPreviewTarget:nil)
+                let row=[source,p.ecuCode,f(p.rpm[r]),f(p.tps[col]),phases[ph],String(c.count),f(c.mean),f(c.deviation),f(target),f(c.mean.flatMap{a in target.map{a-$0}}),f(ph==1 ? correction(k):nil),f(c.mapCount>0 ? c.mapSum/Double(c.mapCount):nil),f(c.injCount>0 ? c.injSum/Double(c.injCount):nil),f(c.referenceCount>0 ? c.referenceSum/Double(c.referenceCount):nil),String(c.referenceCount)]
+                out+=row.joined(separator:",")+"\n"
+            }
+        }}
+        try Data(out.utf8).write(to:u,options:.atomic);return u
+    }
     @Published var runActive = false
     @Published var runCount = 0
     @Published var runError = false
@@ -612,7 +640,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                  } else { ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.26").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.27").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -664,7 +692,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.26").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.27").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -1623,6 +1651,12 @@ private struct AFRLabView: View {
 
     @State private var profiles:[AFRProfile]=[]
     @State private var reset=false
+    @State private var reportList:[URL]=[]
+    @State private var reportOpen=false
+    @State private var reportText=""
+    @State private var reportStatus=""
+    @State private var previewInput=""
+    @FocusState private var previewFocus:Bool
     func tr(_ th:String,_ en:String)->String{thai ? th:en}
     @State private var selectedKey: Int? = nil
     @State private var targetInput = ""
@@ -1695,8 +1729,11 @@ private struct AFRLabView: View {
                         if mapTab==1 {value=number(seat.afrTargets[k]);hint=tr("เป้าหมาย","Target")}
                         if mapTab==2 {value=corr.map{String(format:"%+.2f%%",$0)} ?? "--";hint=tr("ทฤษฎี","Theoretical")}
                         if mapTab>=3 {value=maps.indices.contains(mapChoice) && maps[mapChoice].values.indices.contains(k) ? String(format:mapTab==3 ? "%.3f":"%.2f",maps[mapChoice].values[k]) : "--";hint=""}
-                        var color=Color.gray;if let v=corr {color=v>0 ? .orange:v<0 ? .cyan:.green};if mapTab>=3 || mapTab==1 {color=accent}
-                        rect(x+scale,y+scale,w-2*scale,h-2*scale,active==k || selectedKey==k ? accent.opacity(0.35):Color(red:0.09,green:0.14,blue:0.20))
+                        var color=Color.gray
+                        if let v=seat.previewDelta(k,phaseFilter) {color=v>0.2 ? .orange:v < -0.2 ? .cyan:.green}
+                        if mapTab==0 && seat.simActive {hint=cell.count==0 ? "—":(seat.previewDelta(k,phaseFilter)==nil ? tr("ตั้งเป้า SIM","SIM target") : "SIM")}
+                        if mapTab>=3 || mapTab==1 {color=accent}
+                        rect(x+scale,y+scale,w-2*scale,h-2*scale,mapTab==0 ? color.opacity(active==k || selectedKey==k ? 0.65:0.30) : (active==k || selectedKey==k ? accent.opacity(0.35):Color(red:0.09,green:0.14,blue:0.20)))
                         text(value,x+w/2,y+h*0.27,17,.white);if scale>=0.45 {text(hint,x+w/2,y+h*0.56,9,color);if mapTab==0 {text(String(cell.count),x+w/2,y+h*0.82,10,.gray)}}
                     }
                 }
@@ -1723,7 +1760,7 @@ private struct AFRLabView: View {
             } label: { Label(tr("เลือกคู่ไฟล์รถ","Select vehicle file pair"),systemImage:"folder").font(.headline) }
             if let p=seat.afrProfile {
                 Text(p.name+" • "+p.ecuCode).font(.headline).foregroundColor(accent)
-                Text(p.binName+" / "+p.xdfName+" • "+p.mapName).font(.caption)
+                if !seat.simActive {Text(p.binName+" / "+p.xdfName+" • "+p.mapName).font(.caption)}
                 Text(tr("แกนสูงสุด: ","Axis maximum: ")+p.rpmLabel(p.rpm.count-1)+" RPM • \(p.rpm.count) × \(p.tps.count) = \(p.rpm.count*p.tps.count)").font(.caption)
                 DisclosureGroup(tr("ค่าจำกัดรอบในไฟล์ (ไม่ใช่รอบตัดที่ยืนยัน)","Limiter entries (not verified cutoff)")) {
                     if p.limits.isEmpty { Text(tr("ไม่พบค่าที่อ่านได้","No supported entries")) }
@@ -1736,7 +1773,25 @@ private struct AFRLabView: View {
                 Picker(tr("ช่วงการทำงาน","Phase"),selection:$phaseFilter){Text(tr("ทั้งหมด","All")).tag(0);Text(tr("นิ่ง","Steady")).tag(1);Text(tr("เปิดคันเร่ง","Opening")).tag(2);Text(tr("ถอนคันเร่ง","Closing")).tag(3);Text(tr("ไม่แน่ชัด","Uncertain")).tag(4)}.pickerStyle(.menu)
                 Picker(tr("โหมด","Mode"),selection:$mode){Text(tr("เลื่อน","Pan")).tag(0);Text(tr("ซูม","Zoom")).tag(1);Text(tr("เลือกช่อง","Select")).tag(2)}.pickerStyle(.segmented)
                 HStack {Button(tr("พอดีจอ","Fit")){fit=true;offset = .zero};Button("100%"){fit=false;zoom=1;offset = .zero};if mode==1 {Slider(value:$zoom,in:0.5...2,step:0.05).onChange(of:zoom){_ in fit=false};Text(fit ? tr("พอดีจอ","Fit") : "\(Int(zoom*100))%")}}
-                Text(tr("สีส้ม = เพิ่มทางทฤษฎี • ฟ้า = ลด • เทา = ข้อมูลไม่พอ • พอดีจออาจต่ำกว่า 50% (ซูมก่อนเลือกช่อง)","Orange = theoretical increase • cyan = decrease • gray = insufficient • Fit may be below 50% (zoom before selecting)")).font(.caption)
+                if seat.simActive {
+                    HStack {TextField(tr("AFR เป้าหมายทดสอบ SIM","SIM preview target AFR"),text:$previewInput).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).focused($previewFocus)
+                        Button(tr("ใช้เป้า SIM","Set SIM target")){if let n=Double(previewInput.replacingOccurrences(of:",",with:".")),(8...25).contains(n){seat.simPreviewTarget=n;previewFocus=false}else{reportStatus=tr("กรอกตัวเลข 8–25","Enter 8–25")}}
+                    }
+                    Text(tr("สี SIM เปรียบเทียบกับเป้าที่กรอกเองเท่านั้น ไม่ใช่คำแนะนำจูนจริง","SIM colors compare with your entered target only; not tuning advice")).font(.caption)
+                }
+                Text(tr("ส้ม = AFR สูงกว่าเป้า • ฟ้า = ต่ำกว่าเป้า • เขียว = ±0.2 • เทา = ไม่มีข้อมูล/เป้าไม่พอ","Orange = above target • cyan = below • green = ±0.2 • gray = missing data/target")).font(.caption)
+                HStack {
+                    Button(tr("บันทึกตาราง AFR","Save AFR table")){do{let u=try seat.saveAFRReport();reportList=seat.afrReports();reportStatus=tr("บันทึกแล้ว: ","Saved: ")+u.lastPathComponent}catch{reportStatus=tr("บันทึกไม่สำเร็จ","Save failed")}}
+                    Button(tr("เปิดตารางที่บันทึก","Saved tables")){reportList=seat.afrReports();reportOpen.toggle()}
+                    Text(tr("มีข้อมูล ","Populated ")+String(seat.afrCells.count)+"/"+String(p.rpm.count*p.tps.count))
+                }.buttonStyle(.bordered)
+                Text(reportStatus).font(.caption)
+                if reportOpen {
+                    ForEach(reportList,id:\.self){u in
+                        HStack {Button(u.lastPathComponent){let raw=(try? String(contentsOf:u,encoding:.utf8)) ?? "";let lines=raw.components(separatedBy:"\n");reportText=lines.prefix(1).joined()+ "\n"+lines.dropFirst().filter{line in let a=line.components(separatedBy:",");return a.count>6 && a[5] != "0"}.joined(separator:"\n");};ShareLink(item:u){Text(tr("ส่งออก","Export"))}}
+                    }
+                    if !reportText.isEmpty {ScrollView([.horizontal,.vertical]){Text(reportText).font(.system(size:11,design:.monospaced)).textSelection(.enabled)}.frame(height:180)}
+                }
                 table(p)
 
             } else { Text(tr("เลือกคู่ BIN/XDF ที่รองรับก่อนเก็บ AFR ลงตาราง","Select a supported BIN/XDF pair before collecting table data")).foregroundColor(.yellow) }
@@ -1765,7 +1820,7 @@ private struct PhiLinUpdateCenter: View {
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
         guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.26"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.27"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
         return c.url
     }
     var body: some View {
@@ -1861,10 +1916,11 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
 #flashPanel pre{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.45;font:inherit;margin:4px 0;color:#bce7ff}
 #flashPanel .flashWarn{color:#f7ce83;font-size:12px}
 #flashPanel button:disabled{opacity:.45}
-</style></head><body><header><strong>PhiLinapp / TUNE STUDIO</strong><button id="flashOpen"></button><button id="lambdaOpen">AFR / λ</button><span id="offline"></span></header><div class="row"><button id="activeModel"></button><button id="openCloud"></button></div>
+[hidden]{display:none!important}body{gap:3px;padding:4px;font-size:11px;-webkit-text-size-adjust:100%;text-size-adjust:100%}body>header{min-height:20px}header strong{font-size:12px}body>.row{gap:3px}body>.row button,body>.row select,body>.row input,header button{min-height:25px;padding:3px 5px;font-size:11px}#tables{font-size:12px;min-width:90px}#stat,#detail,#draft{font-size:10px;line-height:1.2}#detail:empty,#draft:empty,#stat:empty{display:none}#grid table{min-width:0}#grid th,#grid td{padding:0 2px}#grid{min-height:0}#zoomRange{min-width:55px;max-width:130px;flex:1;padding:0;accent-color:#36c9f0}#zoomLabel{min-width:34px;text-align:center}#lock{font-size:9px}#modelRow #activeModel{display:none}#modelRow{position:absolute;right:4px;top:4px;display:none}#openCloud{font-size:11px}#grid.zooming{touch-action:none}#grid.selecting{touch-action:none}#grid td.selected{outline-offset:-2px}#selectMode.active,#panMode.active,#zoomMode.active{background:#075ed2}
+</style></head><body><header><strong>PhiLinapp / TUNE STUDIO</strong><button id="flashOpen"></button><button id="lambdaOpen">AFR / λ</button><span id="offline"></span><button id="modelPick"></button></header><div id="modelRow" class="row"><button id="activeModel"></button><button id="openCloud"></button></div>
 <details id="filePanel" open><summary id="files"></summary><div class="inputs"><label><span id="l1"></span><input id="bin" type="file"></label><label><span id="l2"></span><input id="stock" type="file"></label><label><span id="l3"></span><input id="xdf" type="file"></label></div><p id="notice"></p></details>
-<div class="row"><select id="tables"></select><button id="current"></button><button id="reference"></button><button id="delta"></button><button id="zoomout">−</button><button id="zoomin">+</button></div>
-<div class="row"><button id="selectMode" class="active"></button><button id="panMode"></button><input id="pct" type="number" min="-100" max="100" step="0.1" value="0"><button id="minusPct"></button><button id="plusPct"></button><button id="preview"></button><button id="clear"></button></div>
+<div class="row"><select id="tables"></select><button id="current"></button><button id="reference"></button><button id="delta"></button></div>
+<div class="row"><button id="panMode"></button><button id="zoomMode"></button><button id="selectMode" class="active"></button><button id="fitGrid"></button><button id="resetGrid">100%</button><input id="zoomRange" type="range" min="15" max="200" value="100" aria-label="Zoom"><span id="zoomLabel">100%</span><input id="pct" type="number" min="-100" max="100" step="0.1" value="0"><button id="minusPct"></button><button id="plusPct"></button><button id="preview"></button><button id="clear"></button></div>
 <p id="stat"></p><p id="detail"></p><p id="draft"></p><div id="grid"></div><p id="lock"></p><div class="hidden"><span id="sub"></span><span id="choose"></span><span id="desc"></span><span id="modehint"></span></div><div id="cloudModal" class="hidden"><section class="cloudPanel" role="dialog" aria-modal="true"><div class="row"><h2 id="cloudTitle" style="flex:1"></h2><button id="lambdaCloud">AFR / λ</button><button id="cloudBack"></button><button id="cloudClose"></button></div><details id="cloudConfig"><summary id="configTitle"></summary><div class="row"><input id="cloudBase" type="url" placeholder="https://…"><input id="cloudKey" type="password" autocomplete="off"><button id="connectCloud"></button><button id="forget"></button></div></details><div class="row"><input id="modelSearch" type="search"><button id="refreshCloud"></button></div><p id="cloudStatus" role="status"></p><div id="modelFilters"><select id="familyFilter"></select><div id="azIndex"></div></div><p id="modelCount"></p><div id="modelList" class="modelList"></div><div id="modelDetail" class="hidden"><p id="modelName"></p><label id="binLabel"></label><select id="cloudBin"></select><label id="xdfLabel"></label><select id="cloudXdf"></select><label id="stockLabel"></label><select id="cloudStock"></select><div class="row"><button id="loadPair"></button><button id="flashCloud"></button></div><details><summary id="uploadTitle"></summary><input id="uploadFile" type="file" accept=".bin,.xdf"><button id="uploadButton"></button></details></div><details id="archivePanel"><summary id="archiveTitle"></summary><input id="archiveFile" type="file" accept=".zip,application/zip"><button id="archiveButton"></button><p id="archiveHint"></p></details></section></div><section id="lambdaPanel" hidden><button id="lambdaClose" style="float:right"></button><h2>AFR / Lambda</h2><p id="lambdaHint"></p><label><span id="lambdaLabel"></span><input id="afrRead" inputmode="decimal" placeholder="13.0"></label><label><span id="scaleLabel"></span><input id="afrScale" inputmode="decimal" placeholder="14.7"></label><output id="lambdaOut"></output><p id="lambdaInfo"></p></section><section id="flashPanel" hidden aria-modal="true" role="dialog"><div class="row"><h2 id="flashTitle" style="flex:1"></h2><button id="flashClose"></button></div><div id="flashVehicle" class="flashBox"></div><p id="flashWarning" class="flashWarn"></p><label for="flashECU" id="flashECULabel"></label><input id="flashECU" type="text" autocomplete="off" autocapitalize="characters" placeholder="30400-…"><label for="flashSource" id="flashSourceLabel"></label><select id="flashSource"></select><div id="flashFileArea"><label for="flashFile" id="flashFileLabel"></label><input id="flashFile" type="file" accept=".bin,application/octet-stream"></div><p id="flashHint" class="flashWarn"></p><div class="row"><button id="flashCheck"></button></div><div class="flashBox" aria-live="polite"><pre id="flashResult"></pre></div><div class="flashBox"><strong id="flashProtocolTitle"></strong><pre id="flashProtocol"></pre></div></section><script>
 'use strict';
 const $=id=>document.getElementById(id), th=__TH__, tr=(a,b)=>th?a:b;
@@ -1873,16 +1929,20 @@ let bin=null,stock=null,tables=[],mode='current',chosen=new Set(),scale=1,pan=fa
 function msg(s){$('notice').textContent=s}
 function n(v,d=0){return v==null||v===''?d:Number(v)}
 function axis(t,k){return Array.from(t.children).find(e=>e.tagName==='XDFAXIS'&&e.getAttribute('id')===k)}
+function repairThai(s){return String(s||'').replace(/[\u00a1-\u00fb]+/g,m=>{try{const v=new TextDecoder('windows-874').decode(Uint8Array.from(m,c=>c.charCodeAt(0)));return /[\u0e01-\u0e5b]/.test(v)&&!v.includes('�')?v:m}catch(e){return m}})}
+function labelXDF(s){s=repairThai(s);const pairs=[['ปลดรอบ','Rev limiter'],['น้ำมัน','Fuel'],['แกน','Axis'],['ชดเชย','Compensation'],['ไฟจุดระเบิด','Ignition'],['ไฟ','Ignition'],['รหัสกล่อง','ECU code']];if(!th)for(const [a,b] of pairs)s=s.split(a).join(b);if(th){const cats={'Limiters':'จำกัดรอบ','Fuel':'น้ำมัน','Ignition':'ไฟจุดระเบิด','Axes':'แกนตาราง','Corrections':'ค่าชดเชย','Sensors':'เซนเซอร์'};s=cats[s]||s}return s}
 function val(e,k,d=''){return e?.querySelector(k)?.textContent||d}
 function linear(s){s=s.toUpperCase().replace(/[\s()]/g,'');let m=s.match(/^X(?:([*/])([+-]?\d*\.?\d+))?([+-]\d*\.?\d+)?$/);if(!m)return null;let a=m[1]==='/'?1/Number(m[2]):m[1]==='*'?Number(m[2]):1,b=Number(m[3]||0);return Number.isFinite(a)&&Number.isFinite(b)?[a,b]:null}
-function parse(txt){let d=new DOMParser().parseFromString(txt,'application/xml');if(d.querySelector('parsererror')||d.documentElement.tagName!=='XDFFORMAT')throw Error(tr('XDF ไม่ถูกต้อง','Invalid XDF'));let h=d.querySelector('XDFHEADER BASEOFFSET');if(n(h?.getAttribute('offset'))!==0)throw Error(tr('ยังไม่รองรับ Base offset','Base offset unsupported'));let cats={};d.querySelectorAll('XDFHEADER CATEGORY').forEach(e=>cats[n(e.getAttribute('index'))]=e.getAttribute('name'));let out=[];d.querySelectorAll('XDFTABLE').forEach(t=>{let z=axis(t,'z'),e=z?.querySelector('EMBEDDEDDATA');if(!e)return;let a=n(e.getAttribute('mmedaddress'),-1),bits=n(e.getAttribute('mmedelementsizebits')),r=n(e.getAttribute('mmedrowcount'),n(val(axis(t,'y'),'indexcount'),1)),c=n(e.getAttribute('mmedcolcount'),n(val(axis(t,'x'),'indexcount'),1)),f=n(e.getAttribute('mmedtypeflags')),eq=z.querySelector('MATH')?.getAttribute('equation')||'X';let ab=linear(eq);if(![8,16].includes(bits)||!Number.isInteger(a)||a<0||r<1||c<1||r*c>10000||!Number.isInteger(r)||!Number.isInteger(c)||f>3||(!e.hasAttribute('mmedtypeflags')&&bits===16)||n(e.getAttribute('mmedmajorstridebits'))!==0||n(e.getAttribute('mmedminorstridebits'))!==0||!ab)return;let cat=n(t.querySelector('CATEGORYMEM')?.getAttribute('category'),0)-1;out.push({name:val(t,'title','Table'),desc:val(t,'description'),cat:cats[cat]||tr('ไม่ระบุหมวด','Uncategorized'),a,bits,r,c,f,eq,ab,axes:['x','y'].map(k=>{let e=axis(t,k)?.querySelector('EMBEDDEDDATA');return n(e?.getAttribute('mmedaddress'),-1)})})});return out}
+function parse(txt){let d=new DOMParser().parseFromString(txt,'application/xml');if(d.querySelector('parsererror')||d.documentElement.tagName!=='XDFFORMAT')throw Error(tr('XDF ไม่ถูกต้อง','Invalid XDF'));let h=d.querySelector('XDFHEADER BASEOFFSET');if(n(h?.getAttribute('offset'))!==0)throw Error(tr('ยังไม่รองรับ Base offset','Base offset unsupported'));let cats={};d.querySelectorAll('XDFHEADER CATEGORY').forEach(e=>cats[n(e.getAttribute('index'))]=e.getAttribute('name'));let out=[];d.querySelectorAll('XDFTABLE').forEach(t=>{let z=axis(t,'z'),e=z?.querySelector('EMBEDDEDDATA');if(!e)return;let a=n(e.getAttribute('mmedaddress'),-1),bits=n(e.getAttribute('mmedelementsizebits')),r=n(e.getAttribute('mmedrowcount'),n(val(axis(t,'y'),'indexcount'),1)),c=n(e.getAttribute('mmedcolcount'),n(val(axis(t,'x'),'indexcount'),1)),f=n(e.getAttribute('mmedtypeflags')),eq=z.querySelector('MATH')?.getAttribute('equation')||'X';let ab=linear(eq);if(![8,16].includes(bits)||!Number.isInteger(a)||a<0||r<1||c<1||r*c>10000||!Number.isInteger(r)||!Number.isInteger(c)||f>3||(!e.hasAttribute('mmedtypeflags')&&bits===16)||n(e.getAttribute('mmedmajorstridebits'))!==0||n(e.getAttribute('mmedminorstridebits'))!==0||!ab)return;let cat=n(t.querySelector('CATEGORYMEM')?.getAttribute('category'),0)-1;out.push({name:labelXDF(val(t,'title','Table')),desc:repairThai(val(t,'description')),cat:labelXDF(cats[cat])||tr('ไม่ระบุหมวด','Uncategorized'),a,bits,r,c,f,eq,ab,axes:['x','y'].map(k=>{let e=axis(t,k)?.querySelector('EMBEDDEDDATA');return n(e?.getAttribute('mmedaddress'),-1)})})});return out}
 function value(t,b,i){if(!b||b.byteLength!==bin?.byteLength||t.a+(i+1)*t.bits/8>b.byteLength)return null;let v=new DataView(b),o=t.a+i*t.bits/8,raw=t.bits===8?(t.f&1?v.getInt8(o):v.getUint8(o)):(t.f&1?v.getInt16(o,!!(t.f&2)):v.getUint16(o,!!(t.f&2)));return raw*t.ab[0]+t.ab[1]}
 function fmt(x){return x==null?'—':Number(x.toFixed(3)).toString()}
 function axisVal(t,k,i,b){let a=tables.find(v=>v.a===t.axes[k]&&v.r*v.c===(k===0?t.c:t.r));return a?fmt(value(a,b,i)):'#'+(i+1)}
-function render(){let t=tables[Number($('tables').value)],g=$('grid'),sx=g.scrollLeft,sy=g.scrollTop;g.replaceChildren();$('detail').textContent='';$('draft').textContent='';['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));if(!t||!bin){g.textContent=tr('เปิดไฟล์ BIN และ XDF ด้านบนเพื่อแสดงตาราง','Open BIN and XDF above to display the map');return;}$('desc').textContent=t.desc||tr('นิยามจาก XDF ยังไม่ยืนยันหน้าที่','XDF definition; function not verified');if(t.a+t.r*t.c*t.bits/8>bin.byteLength){$('stat').textContent=tr('ตำแหน่งเกินขนาด BIN','Address outside BIN');return}let diff=0;for(let i=0;i<t.r*t.c;i++){let b=value(t,stock,i);if(b!==null&&b!==value(t,bin,i))diff++}$('stat').textContent=t.r+' × '+t.c+' • 0x'+t.a.toString(16).toUpperCase()+' • '+t.eq+(stock?' • '+diff+' / '+t.r*t.c+' '+tr('ช่องต่าง','different cells'):'');if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('grid').textContent=tr('เลือก BIN อ้างอิงขนาดเท่ากันก่อน','Choose an equal-size reference BIN first');return}let tab=document.createElement('table');tab.style.fontSize=(12*scale)+'px';tab.style.setProperty('--cellw',(44*scale)+'px');tab.style.setProperty('--cellh',(23*scale)+'px');let vals=Array.from({length:t.r*t.c},(_,i)=>value(t,mode==='reference'?stock:bin,i)).filter(Number.isFinite),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):0;let head=tab.insertRow();for(let c=-1;c<t.c;c++){let q=document.createElement('th');q.textContent=c<0?'#':axisVal(t,0,c,mode==='reference'?stock:bin);head.append(q)}for(let r=0;r<t.r;r++){let row=tab.insertRow();row.insertCell().textContent=axisVal(t,1,r,mode==='reference'?stock:bin);for(let c=0;c<t.c;c++){let i=r*t.c+c,cell=row.insertCell(),a=value(t,bin,i),b=value(t,stock,i),d=b===null||b===0?null:(a-b)/Math.abs(b)*100;let x=mode==='reference'?b:a,ratio=hi===lo ? .5 : Math.max(0,Math.min(1,(x-lo)/(hi-lo)));cell.textContent=mode==='delta'?fmt(d)+(d===null?'':'%'):fmt(x);if(mode!=='delta'&&Number.isFinite(x))cell.style.backgroundColor='hsl('+Math.round(225-205*ratio)+' 72% '+(ratio>.65?30:26)+'%)';if(mode==='delta'&&b!==null&&a!==b)cell.classList.add(a>b?'up':'down');if(chosen.has(i))cell.classList.add('selected');cell.onclick=()=>{if(pan)return;if(chosen.has(i))chosen.delete(i);else chosen.add(i);cell.classList.toggle('selected',chosen.has(i));$('detail').textContent=tr('เลือก ','Selected ')+chosen.size+' • '+tr('ปัจจุบัน ','Current ')+fmt(a)+' • '+tr('อ้างอิง ','Reference ')+fmt(b)+' • '+tr('ส่วนต่าง ','Delta ')+fmt(d)+'%';$('draft').textContent=''}}}g.append(tab);g.scrollLeft=sx;g.scrollTop=sy}
+function render(){let t=tables[Number($('tables').value)],g=$('grid'),sx=g.scrollLeft,sy=g.scrollTop;g.replaceChildren();$('detail').textContent='';$('draft').textContent='';['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));if(!t||!bin){g.textContent=tr('เปิดไฟล์ BIN และ XDF ด้านบนเพื่อแสดงตาราง','Open BIN and XDF above to display the map');return;}$('desc').textContent=t.desc||tr('นิยามจาก XDF ยังไม่ยืนยันหน้าที่','XDF definition; function not verified');if(t.a+t.r*t.c*t.bits/8>bin.byteLength){$('stat').textContent=tr('ตำแหน่งเกินขนาด BIN','Address outside BIN');return}let diff=0;for(let i=0;i<t.r*t.c;i++){let b=value(t,stock,i);if(b!==null&&b!==value(t,bin,i))diff++}$('stat').textContent=t.r+' × '+t.c+(stock?' • '+diff+' / '+t.r*t.c+' '+tr('ช่องต่าง','different cells'):'');if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('grid').textContent=tr('เลือก BIN อ้างอิงขนาดเท่ากันก่อน','Choose an equal-size reference BIN first');return}let tab=document.createElement('table');tab.style.fontSize=(Math.max(5,12*scale))+'px';tab.style.setProperty('--cellw',(44*scale)+'px');tab.style.setProperty('--cellh',(23*scale)+'px');let vals=Array.from({length:t.r*t.c},(_,i)=>value(t,mode==='reference'?stock:bin,i)).filter(Number.isFinite),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):0;let head=tab.insertRow();for(let c=-1;c<t.c;c++){let q=document.createElement('th');q.textContent=c<0?'#':axisVal(t,0,c,mode==='reference'?stock:bin);head.append(q)}for(let r=0;r<t.r;r++){let row=tab.insertRow();row.insertCell().textContent=axisVal(t,1,r,mode==='reference'?stock:bin);for(let c=0;c<t.c;c++){let i=r*t.c+c,cell=row.insertCell(),a=value(t,bin,i),b=value(t,stock,i),d=b===null||b===0?null:(a-b)/Math.abs(b)*100;let x=mode==='reference'?b:a,ratio=hi===lo ? .5 : Math.max(0,Math.min(1,(x-lo)/(hi-lo)));cell.textContent=mode==='delta'?fmt(d)+(d===null?'':'%'):fmt(x);if(mode!=='delta'&&Number.isFinite(x))cell.style.backgroundColor='hsl('+Math.round(225-205*ratio)+' 72% '+(ratio>.65?30:26)+'%)';if(mode==='delta'&&b!==null&&a!==b)cell.classList.add(a>b?'up':'down');if(chosen.has(i))cell.classList.add('selected');cell.onclick=()=>{if(pan)return;if(chosen.has(i))chosen.delete(i);else chosen.add(i);cell.classList.toggle('selected',chosen.has(i));$('detail').textContent=tr('เลือก ','Selected ')+chosen.size+' • '+tr('ปัจจุบัน ','Current ')+fmt(a)+' • '+tr('อ้างอิง ','Reference ')+fmt(b)+' • '+tr('ส่วนต่าง ','Delta ')+fmt(d)+'%';$('draft').textContent=''}}}g.append(tab);g.scrollLeft=sx;g.scrollTop=sy}
 function options(){let select=$('tables');select.replaceChildren();let groups=new Map();tables.forEach((t,i)=>{if(!groups.has(t.cat)){let g=document.createElement('optgroup');g.label=t.cat;groups.set(t.cat,g);select.append(g)}let o=document.createElement('option');o.textContent=t.name;o.value=i;groups.get(t.cat).append(o)});chosen.clear();render();msg(tr('อ่านตารางที่รองรับได้ ','Supported tables loaded: ')+tables.length+tr(' • เทียบตามตำแหน่งช่อง ไม่ใช่การเทียบแกนที่เปลี่ยนแล้ว',' • Comparison by cell index, not resampled axes'))}
 for(let id of ['bin','stock','xdf'])$(id).onchange=async()=>{let f=$(id).files[0];if(!f)return;try{if(f.size>16*1024*1024)throw Error(tr('ไฟล์ใหญ่เกิน 16 MB','File exceeds 16 MB'));if(id==='xdf'){tables=parse(await f.text());options()}else{let b=await f.arrayBuffer();if(id==='bin'){bin=b;flashLoaded=null;}else stock=b;chosen.clear();render();msg(f.name+' • '+f.size+' B'+(stock&&bin&&stock.byteLength!==bin.byteLength?' • '+tr('ขนาด BIN ไม่ตรงกัน','BIN size mismatch'):''))}}catch(e){if(id==='xdf'){tables=[];options()}else{if(id==='bin')bin=null;else stock=null;render()}msg(e.message)}if(bin&&tables.length)$('filePanel').open=false;};
-$('tables').onchange=()=>{chosen.clear();render()};for(let k of ['current','reference','delta'])$(k).onclick=()=>{mode=k;render()};$('zoomout').onclick=()=>{scale=Math.max(.65,scale-.15);render()};$('zoomin').onclick=()=>{scale=Math.min(2,scale+.15);render()};$('clear').onclick=()=>{chosen.clear();render()};$('preview').onclick=()=>{let t=tables[Number($('tables').value)],p=Number($('pct').value);if(!t||!bin||!chosen.size||!Number.isFinite(p)||Math.abs(p)>100){$('draft').textContent=tr('เลือกช่องและเปอร์เซ็นต์ -100 ถึง 100','Select cells and percentage -100 to 100');return}let v=[...chosen].map(i=>value(t,bin,i)).filter(x=>x!==null);if(!v.length)return;$('draft').textContent=tr('จำลองทางคณิตศาสตร์เท่านั้น ','Math preview only ')+v.length+' '+tr('ช่อง: ','cells: ')+fmt(Math.min(...v))+'–'+fmt(Math.max(...v))+' → '+fmt(Math.min(...v)*(1+p/100))+'–'+fmt(Math.max(...v)*(1+p/100))+tr(' • ไม่บันทึกไฟล์',' • Not saved')};for(const [id,v] of [['selectMode',false],['panMode',true]])$(id).onclick=()=>{pan=v;$('selectMode').classList.toggle('active',!v);$('panMode').classList.toggle('active',v)};for(const [id,step] of [['minusPct',-1],['plusPct',1]])$(id).onclick=()=>{$('pct').value=Math.max(-100,Math.min(100,(Number($('pct').value)||0)+step));$('preview').click()};msg(tr('เลือก BIN และ XDF จากไฟล์ในเครื่อง','Select BIN and XDF from local files'));render();
+$('tables').onchange=()=>{chosen.clear();render()};for(let k of ['current','reference','delta'])$(k).onclick=()=>{mode=k;render()};$('clear').onclick=()=>{chosen.clear();render()};$('preview').onclick=()=>{let t=tables[Number($('tables').value)],p=Number($('pct').value);if(!t||!bin||!chosen.size||!Number.isFinite(p)||Math.abs(p)>100){$('draft').textContent=tr('เลือกช่องและเปอร์เซ็นต์ -100 ถึง 100','Select cells and percentage -100 to 100');return}let v=[...chosen].map(i=>value(t,bin,i)).filter(x=>x!==null);if(!v.length)return;$('draft').textContent=tr('จำลองทางคณิตศาสตร์เท่านั้น ','Math preview only ')+v.length+' '+tr('ช่อง: ','cells: ')+fmt(Math.min(...v))+'–'+fmt(Math.max(...v))+' → '+fmt(Math.min(...v)*(1+p/100))+'–'+fmt(Math.max(...v)*(1+p/100))+tr(' • ไม่บันทึกไฟล์',' • Not saved')};let gestureMode='select';function setGesture(v){gestureMode=v;pan=v!=='select';for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).classList.toggle('active',v===k);$('grid').classList.toggle('zooming',v==='zoom');$('grid').classList.toggle('selecting',v==='select')}
+function setZoom(v){scale=Math.max(.15,Math.min(2,v));$('zoomRange').value=Math.round(scale*100);$('zoomLabel').textContent=Math.round(scale*100)+'%';render()}
+$('zoomMode').textContent=tr('ซูม','Zoom');$('fitGrid').textContent=tr('พอดีจอ','Fit');$('modelPick').textContent=tr('เลือกรถ','Vehicle');$('modelPick').onclick=()=>openCloud();for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).onclick=()=>setGesture(k);$('zoomRange').oninput=()=>setZoom(Number($('zoomRange').value)/100);$('resetGrid').onclick=()=>setZoom(1);$('fitGrid').onclick=()=>{let t=tables[Number($('tables').value)],g=$('grid');if(t){setZoom(Math.min((g.clientWidth-t.c-2)/((t.c+1)*46),(g.clientHeight-t.r-2)/((t.r+1)*24)));g.scrollLeft=g.scrollTop=0}};let pinch=0,beginScale=1;const distance=e=>Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);$('grid').addEventListener('touchstart',e=>{if(gestureMode==='zoom'&&e.touches.length===2){pinch=distance(e);beginScale=scale;e.preventDefault()}},{passive:false});$('grid').addEventListener('touchmove',e=>{if(pinch&&e.touches.length===2){e.preventDefault();setZoom(beginScale*distance(e)/pinch)}},{passive:false});$('grid').addEventListener('touchend',()=>{pinch=0});setGesture('pan');for(const [id,step] of [['minusPct',-1],['plusPct',1]])$(id).onclick=()=>{$('pct').value=Math.max(-100,Math.min(100,(Number($('pct').value)||0)+step));$('preview').click()};msg(tr('เลือก BIN และ XDF จากไฟล์ในเครื่อง','Select BIN and XDF from local files'));render();
 
 const decode64=s=>new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0)));
 let modelCatalog=[];try{modelCatalog=JSON.parse(decode64('__MODELS_B64__'))}catch(e){}
@@ -2034,7 +2094,7 @@ $('flashClose').onclick=()=>{$('flashPanel').hidden=true;flashReset();flashConte
 $('flashECU').oninput=$('flashFile').onchange=flashReset;$('flashSource').onchange=flashSourceChange;$('flashCheck').onclick=flashInspect;
 
 async function autoADV(){
-  $('openCloud').hidden=true;$('activeModel').disabled=true;$('flashOpen').hidden=true;
+  $('modelRow').hidden=true;$('modelPick').hidden=true;$('activeModel').disabled=true;$('flashOpen').hidden=true;
   $('offline').textContent=tr('SIM • ADV160 • ออฟไลน์','SIM • ADV160 • Offline');
   $('activeModel').textContent='ADV160 • 30400-K0WM-TA1';
   try{
@@ -2043,7 +2103,7 @@ async function autoADV(){
     if(bb.byteLength!==393216||xx.byteLength!==55721||await sha256(bb)!=="f1fa68aaa8320300594464cf8b8670eacb9145c0e7a1c8fa9086153f34e5a1d8"||await sha256(xx)!=="c0dad3491814a2296cfa7c4d451451aac489632a26dade33aa499a271e2c44b4")throw Error(tr('ไฟล์ ADV160 ไม่ผ่าน SHA-256','ADV160 file hash mismatch'));
     let parsed=parse(new TextDecoder().decode(xx));if(!parsed.length||!parsed.some(t=>t.a+t.r*t.c*t.bits/8<=bb.byteLength))throw Error(tr('เปิดตารางไม่ได้','Cannot parse supported tables'));
     bin=bb;stock=bb;tables=parsed;mode='current';activeModel=modelCatalog.find(m=>m.id==='K0WM-TA1');options();msg(tr('BIN/XDF ตรง SHA-256 • อ่านและจำลองเท่านั้น','BIN/XDF SHA-256 matched • Read and preview only'));
-  }catch(e){msg(e.message)}
+  }catch(e){$('grid').textContent=e.message;msg(e.message)}
 }
 if(__AUTO_ADV__){autoADV()}else{window.addEventListener('online',()=>{if(!cloudBusy)refreshCatalog()});openCloud();}
 

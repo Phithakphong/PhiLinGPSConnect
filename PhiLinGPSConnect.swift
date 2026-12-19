@@ -121,7 +121,7 @@ final class GPSLink: NSObject, ObservableObject, CLLocationManagerDelegate {
         guard running else { return }
         let interval = failures == 0 ? 0.8 : min(5.0, Double(failures))
         guard task == nil, Date().timeIntervalSince(lastSent) >= interval else { return }
-        var fields = ["appver=1.8.19", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
+        var fields = ["appver=1.8.20", "lat=\(l.coordinate.latitude)", "lon=\(l.coordinate.longitude)", "acc=\(l.horizontalAccuracy)"]
         if let speed = filtered { fields.append("speed=\(speed)") }
         if l.verticalAccuracy >= 0 { fields.append("alt=\(l.altitude)") }
         if l.course >= 0 && l.course < 360 && (filtered ?? 0) > 0.7 { fields.append("heading=\(l.course)") }
@@ -262,6 +262,40 @@ private func afrHint(_ c: AFRCell, _ target: Double?, _ thai: Bool) -> String {
 final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     static let service = CBUUID(string:"6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
     static let snapshot = CBUUID(string:"6E400004-B5A3-F393-E0A9-E50E24DCCA9E")
+
+    static let monitorUUID=CBUUID(string:"6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
+    static let commandUUID=CBUUID(string:"6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
+    @Published var monitorLog=""
+    @Published var monitorReady=false
+    @Published var monitorIssue=false
+    @Published var monitorVersion=0
+    @Published var monitorWriting=false
+    private var monitorChar:CBCharacteristic?
+    private var commandChar:CBCharacteristic?
+    private var monitorActive=false
+    func openMonitor(){monitorActive=true;monitorIssue=false;configureMonitor()}
+    func closeMonitor(){monitorActive=false;configureMonitor()}
+    func clearMonitor(){monitorLog=""}
+    private func resetMonitorLink(){monitorReady=false;monitorIssue=false;monitorVersion=0;monitorWriting=false;monitorChar=nil;commandChar=nil}
+    private func configureMonitor(){guard let p=peer,let n=monitorChar else{return};if n.isNotifying != monitorActive{p.setNotifyValue(monitorActive,for:n)}else{monitorReady=monitorActive && n.isNotifying}}
+    func monitorAppend(_ bytes:Data){
+        guard monitorActive,bytes.count>1,bytes.count<=20,bytes.first==1 else{return}
+        monitorLog += String(decoding:bytes.dropFirst(),as:UTF8.self)
+        if monitorLog.utf8.count>32000{monitorLog=String(monitorLog.suffix(24000))}
+    }
+    var monitorCanCommand:Bool { monitorReady && monitorVersion>=206 && !monitorWriting && commandChar?.properties.contains(.write)==true }
+    func monitorCommand(_ cmd:String){
+        guard monitorCanCommand,["D:STATUS","D:SYSTEM","D:ID:PARKED"].contains(cmd),let p=peer,let c=commandChar else{return}
+        monitorWriting=true;p.writeValue(Data(cmd.utf8),for:c,type:.withResponse)
+        DispatchQueue.main.asyncAfter(deadline:.now()+3){[weak self] in if self?.monitorWriting==true{self?.monitorWriting=false;self?.monitorIssue=true}}
+    }
+    func peripheral(_ peripheral:CBPeripheral,didUpdateNotificationStateFor characteristic:CBCharacteristic,error:Error?) {
+        guard peer?.identifier==peripheral.identifier,characteristic.uuid==Self.monitorUUID else{return};monitorIssue=error != nil;monitorReady=monitorActive && characteristic.isNotifying && error==nil
+        if error==nil && characteristic.isNotifying != monitorActive{configureMonitor()}
+    }
+    func peripheral(_ peripheral:CBPeripheral,didWriteValueFor characteristic:CBCharacteristic,error:Error?) {
+        guard peer?.identifier==peripheral.identifier,characteristic.uuid==Self.commandUUID else{return};monitorWriting=false;monitorIssue=error != nil
+    }
     @Published var state = "off"
     @Published var values: [String:Double] = [:]
     @Published var devices: [CBPeripheral] = []
@@ -389,9 +423,9 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private func startScan() { guard enabled, peer == nil else { return }; state = "scan"; central?.scanForPeripherals(withServices:[Self.service],options:nil) }
     func choose(_ p: CBPeripheral) { retries=0; connect(p) }
     private func connect(_ p:CBPeripheral) { central?.stopScan(); devices=[]; peer=p;state="connecting";p.delegate=self;central?.connect(p,options:nil);let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+12){[weak self] in guard let self=self,self.enabled,self.attempt==stamp,self.state=="connecting",self.peer?.identifier==p.identifier else{return};self.central?.cancelPeripheralConnection(p)} }
-    func stop() { hybridEpoch=UUID();afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; state="off"; lastSequence=nil }
+    func stop() { resetMonitorLink();hybridEpoch=UUID();afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; state="off"; lastSequence=nil }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        if central.state == .poweredOn { startScan() } else { stopRun();values=[:]; state=enabled ? "bluetooth":"off"; timer?.invalidate(); timer=nil; peer=nil; characteristic=nil; pending=false; lastSequence=nil }
+        if central.state == .poweredOn { startScan() } else { resetMonitorLink();stopRun();values=[:]; state=enabled ? "bluetooth":"off"; timer?.invalidate(); timer=nil; peer=nil; characteristic=nil; pending=false; lastSequence=nil }
     }
     func centralManager(_ central: CBCentralManager,didDiscover peripheral:CBPeripheral,advertisementData:[String:Any],rssi RSSI:NSNumber) {
         guard enabled, peer == nil, (peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? "").hasPrefix("ADV_SEAT") else { return }
@@ -400,10 +434,11 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func centralManager(_ central:CBCentralManager,didConnect peripheral:CBPeripheral) { guard enabled, peer?.identifier==peripheral.identifier else { central.cancelPeripheralConnection(peripheral);return }; peripheral.delegate=self; peripheral.discoverServices([Self.service]) }
     func centralManager(_ central:CBCentralManager,didFailToConnect peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
-    private func lost(_ p:CBPeripheral) { afrSamples=[];phasePrevious=nil;steadySince=nil; guard peer?.identifier==p.identifier else { return };hybridEpoch=UUID(); stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
-    func peripheral(_ peripheral:CBPeripheral,didDiscoverServices error:Error?) { guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let service=peripheral.services?.first(where:{$0.uuid==Self.service}) else { state="unsupported";return }; peripheral.discoverCharacteristics([Self.snapshot],for:service) }
+    private func lost(_ p:CBPeripheral) { afrSamples=[];phasePrevious=nil;steadySince=nil; guard peer?.identifier==p.identifier else { return };resetMonitorLink();hybridEpoch=UUID(); stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
+    func peripheral(_ peripheral:CBPeripheral,didDiscoverServices error:Error?) { guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let service=peripheral.services?.first(where:{$0.uuid==Self.service}) else { state="unsupported";return }; peripheral.discoverCharacteristics([Self.snapshot,Self.monitorUUID,Self.commandUUID],for:service) }
     func peripheral(_ peripheral:CBPeripheral,didDiscoverCharacteristicsFor service:CBService,error:Error?) {
         guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let c=service.characteristics?.first(where:{$0.uuid==Self.snapshot && $0.properties.contains(.read)}) else { state="unsupported";return }
+        monitorChar=service.characteristics?.first(where:{$0.uuid==Self.monitorUUID && $0.properties.contains(.notify)});commandChar=service.characteristics?.first(where:{$0.uuid==Self.commandUUID});configureMonitor()
         characteristic=c; retries=0; state="waiting"; lastReply=Date();lastSequence=nil;timer?.invalidate()
         timer=Timer.scheduledTimer(withTimeInterval:0.4,repeats:true){[weak self] _ in self?.tick()};tick()
     }
@@ -414,9 +449,9 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if !pending { pending=true;p.readValue(for:c) }
     }
     func peripheral(_ peripheral:CBPeripheral,didUpdateValueFor characteristic:CBCharacteristic,error:Error?) {
-        guard peer?.identifier==peripheral.identifier,characteristic.uuid==Self.snapshot else{return};pending=false
+        guard peer?.identifier==peripheral.identifier else{return};if characteristic.uuid==Self.monitorUUID {if error==nil,let d=characteristic.value{monitorAppend(d)};return};guard characteristic.uuid==Self.snapshot else{return};pending=false
         guard error==nil,let d=characteristic.value,d.count==20 else{afrSamples=[];values=[:];state="waiting";return};let a=Array(d);guard a[0]==0xA6 else{afrSamples=[];values=[:];state="unsupported";return}
-        lastReply=Date();let seq=Int(a[18])*256+Int(a[19]);let v=Int(a[16])*256+Int(a[17]);version="\(v/100).\(v%100)"
+        lastReply=Date();let seq=Int(a[18])*256+Int(a[19]);let v=Int(a[16])*256+Int(a[17]);version="\(v/100).\(v%100)";monitorVersion=v
         if v>=202 && a[1]&0xC0 != 0 {
             let next=a[1]&0x80 != 0 ? "gauge":"priority"
             if state != next { hybridEpoch=UUID();stopRun();afrSamples=[];samples=[];phasePrevious=nil;steadySince=nil;lastSequence=nil;values=[:];state=next }
@@ -493,7 +528,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                  } else { ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.19").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp 1.8.20").font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -525,13 +560,14 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                             Text(tr("จูนและไฟล์","Tuning and files")).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("สตูดิโอจูน","Tune Studio"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); menuCard(10, tr("คลัง BIN / XDF","BIN / XDF library"), "", "folder", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
+                            menuCard(16, tr("Serial Monitor ใต้เบาะ","Seat Serial Monitor"), "", "terminal", .green)
                             menuCard(15, tr("ศูนย์อัปเดต","Update Center"), "", "arrow.up.circle", accent)
                         } else {
                             Button { page = page == 12 ? 4 : 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }.frame(maxWidth:.infinity,alignment:.leading)
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.19").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V1.8.20").font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -557,6 +593,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         if (page == 7 && direct) || page == 14 { PhoneRunsView(seat:seat,thai:thai,accent:accent) }
                         if page == 13 { SeatUpdateHelp(thai:thai,accent:accent,version:seat.version) }
                         if page == 15 { PhiLinUpdateCenter(thai: thai, accent: accent) }
+                        if page == 16 { SeatSerialMonitor(seat:seat,thai:thai,accent:accent) }
                         if page == 9 || page == 10 { ECULibraryView(thai: thai, theme: appTheme, onProfile: { p in seat.setAFRProfile(p); page=11 }) }
                         if page == 5 && direct {
                             Text(seat.label(thai)).foregroundColor(accent)
@@ -1214,6 +1251,45 @@ private struct PhoneRunsView: View {
         }.tint(accent).onAppear{seat.loadRuns()}.alert(tr("ลบไฟล์นี้?","Delete this file?"),isPresented:Binding(get:{remove != nil},set:{if !$0{remove=nil}})){Button(tr("ลบ","Delete"),role:.destructive){if let url=remove{seat.deleteRun(url)};remove=nil};Button(tr("ยกเลิก","Cancel"),role:.cancel){remove=nil}}
     }
 }
+
+private struct SeatSerialMonitor: View {
+    @ObservedObject var seat:SeatDirect
+    let thai:Bool
+    let accent:Color
+    @State private var confirmID=false
+    @State private var copied=false
+    func tr(_ th:String,_ en:String)->String{thai ? th:en}
+    var body:some View {
+        VStack(alignment:.leading,spacing:10){
+            Text("Serial Monitor").font(.title2.bold()).foregroundColor(accent)
+            Text(seat.label(thai)+" • Seat V"+seat.version).font(.caption)
+            Text(seat.monitorReady ? tr("รับ Log ผ่าน Bluetooth แล้ว","Receiving logs over Bluetooth"):tr("เชื่อมใต้เบาะจากหน้าหลักและรอ Log","Connect seat from Home and wait for logs")).foregroundColor(seat.monitorReady ? .green: .orange)
+            if seat.monitorIssue {Text(tr("การรับส่ง BLE มีปัญหา • ปิดหน้าแล้วเปิดใหม่","BLE operation failed • Reopen monitor")).foregroundColor(.orange).font(.caption)}
+            HStack {
+                Button(tr("คัดลอก","Copy")){UIPasteboard.general.string=seat.monitorLog;copied=true}.disabled(seat.monitorLog.isEmpty)
+                ShareLink(item:seat.monitorLog){Text(tr("แชร์ Log","Share log"))}.disabled(seat.monitorLog.isEmpty)
+                Button(tr("ล้าง","Clear")){seat.clearMonitor();copied=false}
+                Spacer()
+            }.buttonStyle(.bordered)
+            if copied {Text(tr("คัดลอก Log แล้ว","Log copied")).font(.caption)}
+            ScrollViewReader { reader in
+                ScrollView { VStack(alignment:.leading){Text(verbatim:seat.monitorLog.isEmpty ? tr("รอข้อความจากใต้เบาะ…","Waiting for seat messages…"):seat.monitorLog).font(.system(size:12,design:.monospaced)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading);Color.clear.frame(height:1).id("logEnd")} }
+                .frame(height:206).padding(8).background(Color.black.opacity(0.4)).cornerRadius(10)
+                .onChange(of:seat.monitorLog){_ in reader.scrollTo("logEnd",anchor:.bottom)}
+            }
+            if seat.monitorVersion>=206 {
+                HStack { Button(tr("สถานะ","Status")){seat.monitorCommand("D:STATUS")};Button(tr("ข้อมูลระบบ","System")){seat.monitorCommand("D:SYSTEM")};Button(tr("ทดสอบอ่าน ECU","Test ECU ID")){confirmID=true} }.buttonStyle(.bordered).disabled(!seat.monitorCanCommand)
+                Text(tr("อ่านอย่างเดียว • จอดรถ ดับเครื่อง ปิดเกจก่อนทดสอบ","Read-only • Park, engine off, turn gauge off before test")).font(.caption).foregroundColor(.orange)
+            } else {
+                Text(tr("V2.5 รับ Log ได้ • คำสั่งทดสอบต้องใช้ Seat V2.6","V2.5 supports logs • Test commands require Seat V2.6")).font(.caption)
+            }
+        }.onAppear{seat.openMonitor()}.onDisappear{seat.closeMonitor()}
+        .alert(tr("ยืนยันว่ารถจอดและดับเครื่องแล้ว","Confirm vehicle is parked and engine off"),isPresented:$confirmID){
+            Button(tr("ทดสอบอ่าน","Read test")){seat.monitorCommand("D:ID:PARKED")}
+            Button(tr("ยกเลิก","Cancel"),role:.cancel){}
+        } message:{ Text(tr("จะพักการอ่าน K-Line ชั่วคราว ไม่เขียน ECU","Temporarily pauses K-Line telemetry. No ECU write.")) }
+    }
+}
 private struct SeatUpdateHelp: View {
     let thai:Bool;let accent:Color;let version:String
     func tr(_ th:String,_ en:String)->String{thai ? th:en}
@@ -1406,7 +1482,7 @@ private struct PhiLinUpdateCenter: View {
     func tr(_ th:String,_ en:String)->String { thai ? th : en }
     private var address: URL? {
         guard var c = URLComponents(string:server.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ? "https://philin-update-center.onrender.com" : server.trimmingCharacters(in:.whitespacesAndNewlines)), c.scheme == "https", let host=c.host, !host.isEmpty, c.user == nil, c.password == nil, c.fragment == nil, c.query == nil else { return nil }
-        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.19"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
+        c.queryItems = [URLQueryItem(name:"lang",value:thai ? "th":"en"), URLQueryItem(name:"platform",value:"ios"), URLQueryItem(name:"installed",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.20"), URLQueryItem(name:"build",value:Bundle.main.object(forInfoDictionaryKey:"CFBundleVersion") as? String ?? "34")]
         return c.url
     }
     var body: some View {

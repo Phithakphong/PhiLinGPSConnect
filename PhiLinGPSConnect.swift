@@ -449,7 +449,10 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         let phases=["all","steady","opening","closing","uncertain"]
         for r in p.rpm.indices {for col in p.tps.indices {let k=r*p.tps.count+col
             for ph in 0..<5 {let c=phaseCell(k,ph);let target=afrTargets[k] ?? (simActive ? simPreviewTarget:nil)
-                let row=[source,p.ecuCode,f(p.rpm[r]),f(p.tps[col]),phases[ph],String(c.count),f(c.mean),f(c.deviation),f(target),f(c.mean.flatMap{a in target.map{a-$0}}),f(ph==1 ? correction(k):nil),f(c.mapCount>0 ? c.mapSum/Double(c.mapCount):nil),f(c.injCount>0 ? c.injSum/Double(c.injCount):nil),f(c.referenceCount>0 ? c.referenceSum/Double(c.referenceCount):nil),String(c.referenceCount)]
+                var row:[String]=[source,p.ecuCode,f(p.rpm[r]),f(p.tps[col]),phases[ph],String(c.count)]
+                row += [f(c.mean),f(c.deviation),f(target),f(c.mean.flatMap{a in target.map{a-$0}})]
+                row += [f(ph==1 ? correction(k):nil),f(c.mapCount>0 ? c.mapSum/Double(c.mapCount):nil)]
+                row += [f(c.injCount>0 ? c.injSum/Double(c.injCount):nil),f(c.referenceCount>0 ? c.referenceSum/Double(c.referenceCount):nil),String(c.referenceCount)]
                 out+=row.joined(separator:",")+"\n"
             }
         }}
@@ -1748,6 +1751,27 @@ private struct AFRLabView: View {
             })
         }.frame(height:300).overlay(Rectangle().stroke(accent.opacity(0.5)))
     }
+    @ViewBuilder func reportControls(_ p:AFRProfile)->some View {
+                if seat.simActive {
+                    HStack {TextField(tr("AFR เป้าหมายทดสอบ SIM","SIM preview target AFR"),text:$previewInput).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).focused($previewFocus)
+                        Button(tr("ใช้เป้า SIM","Set SIM target")){if let n=Double(previewInput.replacingOccurrences(of:",",with:".")),(8...25).contains(n){seat.simPreviewTarget=n;previewFocus=false}else{reportStatus=tr("กรอกตัวเลข 8–25","Enter 8–25")}}
+                    }
+                    Text(tr("สี SIM เปรียบเทียบกับเป้าที่กรอกเองเท่านั้น ไม่ใช่คำแนะนำจูนจริง","SIM colors compare with your entered target only; not tuning advice")).font(.caption)
+                }
+                Text(tr("ส้ม = AFR สูงกว่าเป้า • ฟ้า = ต่ำกว่าเป้า • เขียว = ±0.2 • เทา = ไม่มีข้อมูล/เป้าไม่พอ","Orange = above target • cyan = below • green = ±0.2 • gray = missing data/target")).font(.caption)
+                HStack {
+                    Button(tr("บันทึกตาราง AFR","Save AFR table")){do{let u=try seat.saveAFRReport();reportList=seat.afrReports();reportStatus=tr("บันทึกแล้ว: ","Saved: ")+u.lastPathComponent}catch{reportStatus=tr("บันทึกไม่สำเร็จ","Save failed")}}
+                    Button(tr("เปิดตารางที่บันทึก","Saved tables")){reportList=seat.afrReports();reportOpen.toggle()}
+                    Text(tr("มีข้อมูล ","Populated ")+String(seat.afrCells.count)+"/"+String(p.rpm.count*p.tps.count))
+                }.buttonStyle(.bordered)
+                Text(reportStatus).font(.caption)
+                if reportOpen {
+                    ForEach(reportList,id:\.self){u in
+                        HStack {Button(u.lastPathComponent){let raw=(try? String(contentsOf:u,encoding:.utf8)) ?? "";let lines=raw.components(separatedBy:"\n");reportText=lines.prefix(1).joined() + "\n" + lines.dropFirst().filter{line in let a=line.components(separatedBy:",");return a.count>6 && a[5] != "0"}.joined(separator:"\n");};ShareLink(item:u){Text(tr("ส่งออก","Export"))}}
+                    }
+                    if !reportText.isEmpty {ScrollView([.horizontal,.vertical]){Text(reportText).font(.system(size:11,design:.monospaced)).textSelection(.enabled)}.frame(height:180)}
+                }
+    }
     var body: some View {
         VStack(alignment:.leading,spacing:12) {
             Text(tr("วิเคราะห์ AFR • Smart Tuning Advisor","AFR analysis • Smart Tuning Advisor")).font(.headline).foregroundColor(accent)
@@ -1773,25 +1797,7 @@ private struct AFRLabView: View {
                 Picker(tr("ช่วงการทำงาน","Phase"),selection:$phaseFilter){Text(tr("ทั้งหมด","All")).tag(0);Text(tr("นิ่ง","Steady")).tag(1);Text(tr("เปิดคันเร่ง","Opening")).tag(2);Text(tr("ถอนคันเร่ง","Closing")).tag(3);Text(tr("ไม่แน่ชัด","Uncertain")).tag(4)}.pickerStyle(.menu)
                 Picker(tr("โหมด","Mode"),selection:$mode){Text(tr("เลื่อน","Pan")).tag(0);Text(tr("ซูม","Zoom")).tag(1);Text(tr("เลือกช่อง","Select")).tag(2)}.pickerStyle(.segmented)
                 HStack {Button(tr("พอดีจอ","Fit")){fit=true;offset = .zero};Button("100%"){fit=false;zoom=1;offset = .zero};if mode==1 {Slider(value:$zoom,in:0.5...2,step:0.05).onChange(of:zoom){_ in fit=false};Text(fit ? tr("พอดีจอ","Fit") : "\(Int(zoom*100))%")}}
-                if seat.simActive {
-                    HStack {TextField(tr("AFR เป้าหมายทดสอบ SIM","SIM preview target AFR"),text:$previewInput).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).focused($previewFocus)
-                        Button(tr("ใช้เป้า SIM","Set SIM target")){if let n=Double(previewInput.replacingOccurrences(of:",",with:".")),(8...25).contains(n){seat.simPreviewTarget=n;previewFocus=false}else{reportStatus=tr("กรอกตัวเลข 8–25","Enter 8–25")}}
-                    }
-                    Text(tr("สี SIM เปรียบเทียบกับเป้าที่กรอกเองเท่านั้น ไม่ใช่คำแนะนำจูนจริง","SIM colors compare with your entered target only; not tuning advice")).font(.caption)
-                }
-                Text(tr("ส้ม = AFR สูงกว่าเป้า • ฟ้า = ต่ำกว่าเป้า • เขียว = ±0.2 • เทา = ไม่มีข้อมูล/เป้าไม่พอ","Orange = above target • cyan = below • green = ±0.2 • gray = missing data/target")).font(.caption)
-                HStack {
-                    Button(tr("บันทึกตาราง AFR","Save AFR table")){do{let u=try seat.saveAFRReport();reportList=seat.afrReports();reportStatus=tr("บันทึกแล้ว: ","Saved: ")+u.lastPathComponent}catch{reportStatus=tr("บันทึกไม่สำเร็จ","Save failed")}}
-                    Button(tr("เปิดตารางที่บันทึก","Saved tables")){reportList=seat.afrReports();reportOpen.toggle()}
-                    Text(tr("มีข้อมูล ","Populated ")+String(seat.afrCells.count)+"/"+String(p.rpm.count*p.tps.count))
-                }.buttonStyle(.bordered)
-                Text(reportStatus).font(.caption)
-                if reportOpen {
-                    ForEach(reportList,id:\.self){u in
-                        HStack {Button(u.lastPathComponent){let raw=(try? String(contentsOf:u,encoding:.utf8)) ?? "";let lines=raw.components(separatedBy:"\n");reportText=lines.prefix(1).joined()+ "\n"+lines.dropFirst().filter{line in let a=line.components(separatedBy:",");return a.count>6 && a[5] != "0"}.joined(separator:"\n");};ShareLink(item:u){Text(tr("ส่งออก","Export"))}}
-                    }
-                    if !reportText.isEmpty {ScrollView([.horizontal,.vertical]){Text(reportText).font(.system(size:11,design:.monospaced)).textSelection(.enabled)}.frame(height:180)}
-                }
+                reportControls(p)
                 table(p)
 
             } else { Text(tr("เลือกคู่ BIN/XDF ที่รองรับก่อนเก็บ AFR ลงตาราง","Select a supported BIN/XDF pair before collecting table data")).foregroundColor(.yellow) }

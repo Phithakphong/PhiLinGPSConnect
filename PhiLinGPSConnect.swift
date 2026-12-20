@@ -2140,7 +2140,9 @@ const words={sub:tr('วิเคราะห์ตารางออฟไล�
 let bin=null,stock=null,tables=[],mode='current',chosen=new Set(),scale=1,pan=false;
 let edits=new Map(),history=[],pairIdentity=null;
 
+let activeIdentitySource='offline';
 function updateVehicleIdentity(m,source='offline'){
+ if(m)activeIdentitySource=source;
  const root=$('vehicleIdentity');root.classList.toggle('unselected',!m);
  if(!m){$('vehicleTitle').textContent=tr('ยังไม่เลือกรถ','No vehicle selected');$('vehicleMeta').textContent=tr('เลือกคู่ BIN/XDF ก่อนสร้างร่าง','Choose a BIN/XDF pair');$('vehicleVerify').textContent='';return}
  $('vehicleTitle').textContent=m.name||m.id||tr('ไม่ทราบรุ่น','Unknown model');
@@ -2469,6 +2471,53 @@ async function autoADV(){
     resetDraft();pairIdentity={ecu:'30400-K0WM-TA1',binSHA:'f1fa68aaa8320300594464cf8b8670eacb9145c0e7a1c8fa9086153f34e5a1d8',xdfSHA:'c0dad3491814a2296cfa7c4d451451aac489632a26dade33aa499a271e2c44b4'};bin=bb;stock=bb;tables=parsed;mode='current';activeModel=modelCatalog.find(m=>m.id==='K0WM-TA1')||{id:'K0WM-TA1',name:'Honda ADV160',ecuCode:'30400-K0WM-TA1'};updateVehicleIdentity(activeModel,'sim');options();msg(tr('BIN/XDF ตรง SHA-256 • อ่านและจำลองเท่านั้น','BIN/XDF SHA-256 matched • Read and preview only'));
   }catch(e){$('grid').textContent=e.message;msg(e.message)}
 }
+
+/* Live language switching: do not reload the page or change map edits. */
+function setTuneLanguage(next){
+ const value=Boolean(next);if(value===th)return;
+ th=value;document.documentElement.lang=th?'th':'en';
+ const lex={
+  modelPick:['เลือกรถ','Select vehicle'],openCloud:['เลือกรถ / คลัง Cloud','Vehicle / Cloud library'],
+  current:['ปัจจุบัน','Current'],reference:['อ้างอิง','Reference'],delta:['ส่วนต่าง %','Delta %'],
+  panMode:['เลื่อน','Pan'],zoomMode:['ซูม','Zoom'],selectMode:['เลือกช่อง','Select'],
+  preview:['ใช้ค่าร่าง %','Apply draft %'],saveDraft:['บันทึกร่าง','Save draft'],
+  undoDraft:['ย้อนกลับ','Undo'],clear:['ล้างการเลือก','Clear selection'],
+  mapTools:['เครื่องมือ ▼','Tools ▼'],toolsTitle:['เครื่องมือปรับตาราง (ร่าง)','Map editing tools (draft)'],
+  toolsClose:['ปิด','Close'],toolApply:['ใช้กับช่องที่เลือก','Apply to selected cells'],
+  toolsHelp:['เลือกช่องในตารางก่อน • ทำกับร่างเท่านั้น • กดย้อนกลับเพื่อคืนค่า','Select cells in the map • Draft only • Use Undo to revert'],
+  toolReferenceLabel:['BIN อ้างอิง','Reference BIN'],
+  cloudTitle:['เลือกรุ่นรถ / รหัส ECU','Select vehicle / ECU'],
+  cloudBack:['เลือกรุ่นอื่น','Other model'],cloudClose:['ปิด','Close'],refreshCloud:['รีเฟรช','Refresh'],
+  loadPair:['เปิดตาราง','Open map'],connectCloud:['เชื่อมต่อ','Connect'],forget:['ลืมรหัส','Forget key'],
+  flashTitle:['เตรียมแฟลช / ตรวจไฟล์','Flash preparation / file check'],
+  flashClose:['ปิด','Close'],flashCheck:['ตรวจสอบ BIN','Check BIN'],
+  lambdaClose:['ปิด','Close'],lambdaLabel:['AFR บนเครื่องวัด','Displayed AFR'],
+  scaleLabel:['สเกลเครื่องวัดที่ λ = 1','Gauge AFR at λ = 1'],
+  uploadButton:['อัปโหลดไฟล์','Upload file'],archiveButton:['นำเข้าฐานข้อมูล','Import database'],
+  binLabel:['BIN','BIN'],xdfLabel:['XDF','XDF']
+ };
+ for(const [id,vals] of Object.entries(lex)){let el=$(id);if(el)el.textContent=vals[th?0:1]}
+ const placeholders={modelSearch:['ค้นหาชื่อรถ / ปี / รหัส ECU','Search name / year / ECU'],cloudKey:['รหัส API ส่วนตัว','Private API key']};
+ for(const [id,vals] of Object.entries(placeholders)){let el=$(id);if(el)el.placeholder=vals[th?0:1]}
+ const wordChanges={
+  l1:['BIN ที่ใช้งาน','Current BIN'],l2:['BIN อ้างอิง (ไม่บังคับ)','Reference BIN (optional)'],
+  sub:['วิเคราะห์ตารางออฟไลน์ • รุ่นทดลอง','Offline calibration review • Preview'],
+  files:['ไฟล์ BIN / XDF','BIN / XDF files']
+ };
+ for(const [id,vals] of Object.entries(wordChanges)){let el=$(id);if(el)el.textContent=vals[th?0:1]}
+ const operation=$('toolOperation'),id=operation.value;operation.replaceChildren();
+ for(const [key,tha,eng] of toolSpecs){let opt=document.createElement('option');opt.value=key;opt.textContent=tr(tha,eng);operation.append(opt)}
+ operation.value=id;showToolDetails();
+ $('fitGrid').textContent=focusGrid?tr('ออกเต็มจอ','Exit full screen'):tr('พอดีจอ','Fit');
+ $('toolReferenceStatus').textContent=stock&&stock!==bin?tr('โหลด BIN อ้างอิงแล้ว','Reference BIN loaded'):tr('เลือก BIN อ้างอิงจากเครื่อง','Choose a reference BIN');
+ updateVehicleIdentity(activeModel,activeIdentitySource);
+ $('offline').textContent=bin?tr('คลังออฟไลน์ • ร่างเท่านั้น','Offline catalog • Draft only'):tr('ออฟไลน์ • จำลองเท่านั้น','OFFLINE • Preview only');
+ if(!$('cloudModal').classList.contains('hidden')&&!pickModel)drawModels();
+ if(bin&&tables.length)render();
+ else $('grid').textContent=tr('เลือกรถและตารางเพื่อเริ่มใช้งาน','Select a vehicle and map to begin');
+ $('lock').textContent=tr('แก้ร่างเท่านั้น • ไม่แก้ BIN ไม่เขียน ECU • ยังไม่ยืนยัน Checksum หรือความถูกต้องของ XDF','Draft only • No BIN changes or ECU writes • Checksum and XDF accuracy unverified');
+}
+
 if(__AUTO_ADV__&&!__BROWSE__){autoADV()}else{openCloud();let id=decode64('__PROFILE_B64__');if(!__BROWSE__&&id){let m=modelCatalog.find(m=>m.pairs?.some(p=>p.id===id));if(m)openOffline(m,m.pairs.find(p=>p.id===id))}}
 
 </script></body></html>

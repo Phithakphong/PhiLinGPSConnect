@@ -17,6 +17,34 @@ jobs:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      - name: Validate Tune Studio script and bundled ECU files
+        run: |
+          python3 - <<'PY'
+          import base64, hashlib, json, pathlib, re, zlib
+          source = pathlib.Path('PhiLinGPSConnect.swift').read_text()
+          match = re.search(r'<script>([\s\S]*?)</script>', source)
+          assert match, 'Tune Studio script not found'
+          pathlib.Path('/tmp/philin-tune-studio.js').write_text(match.group(1))
+          models = json.loads(pathlib.Path('ecu_catalog.json').read_text())
+          assert len(models) >= 107, 'Offline catalog unexpectedly smaller'
+          complete = [m for m in models if m.get('hasBin') and m.get('hasXdf')]
+          assert len(complete) >= 82, 'Offline BIN/XDF pairs missing'
+          assert any(m.get('id') == 'K90-V03' and m.get('afrProfiles') for m in complete), 'K90-V03 offline data missing'
+          shards = [json.loads(pathlib.Path(f'offline_pairs_{i}.json').read_text()) for i in range(8)]
+          seen = set()
+          for model in models:
+              for pair in model.get('afrProfiles', []):
+                  for key in ('binSHA', 'xdfSHA'):
+                      sha = pair[key]
+                      assert sha in shards[int(sha[0], 16) % 8], f'Missing {key} for {model["id"]}'
+                      if sha in seen: continue
+                      compressed = base64.b64decode(shards[int(sha[0],16) % 8][sha])
+                      assert hashlib.sha256(zlib.decompress(compressed)).hexdigest() == sha, f'Corrupt offline asset {sha}'
+                      seen.add(sha)
+          print(f'Validated {len(models)} ECU models, {len(complete)} complete models, {len(seen)} offline files')
+          PY
+          node --check /tmp/philin-tune-studio.js
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

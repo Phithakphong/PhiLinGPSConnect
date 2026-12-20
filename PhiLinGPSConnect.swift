@@ -2401,10 +2401,67 @@ function drawMapGraph(){
 }
 function scheduleGraphDraw(){if(graphFrame)return;graphFrame=requestAnimationFrame(()=>{graphFrame=0;drawMapGraph()})}
 
+
+/* Graph pointer controls: tap to select; drag vertically to edit only Current draft; swipe empty 3D background to orbit. */
+function graphPointFrom(e){const rect=graphCanvas.getBoundingClientRect();return{x:e.clientX-rect.left,y:e.clientY-rect.top}}
+function graphClosest(x,y){let winner=null,best=25*25;for(const p of graphPoints){const distance=(p.x-x)**2+(p.y-y)**2;if(distance<best){best=distance;winner=p}}return winner}
+function graphQuantize(t,v){if(!Number.isFinite(v)||!t?.ab||!Number.isFinite(t.ab[0])||t.ab[0]===0)return null;
+ const signed=Boolean(t.f&1),bits=t.bits,low=signed?-(2**(bits-1)):0,high=signed?2**(bits-1)-1:2**bits-1;
+ const raw=Math.max(low,Math.min(high,Math.round((v-t.ab[1])/t.ab[0])));
+ return raw*t.ab[0]+t.ab[1];
+}
+graphCanvas.addEventListener('pointerdown',e=>{
+ if(e.button!==undefined&&e.button!==0)return;
+ const pos=graphPointFrom(e),p=graphClosest(pos.x,pos.y),t=tables[Number($('tables').value)];if(!t)return;
+ if(!p){if(graphViewMode==='3d'){graphDrag={rotation:true,x:pos.x,yaw:graphYaw,pointer:e.pointerId};graphCanvas.setPointerCapture(e.pointerId)}return}
+ chosen=new Set([p.i]);
+ const key=editKey(t,p.i);
+ graphDrag={rotation:false,index:p.i,startY:pos.y,startValue:currentValue(t,p.i),prior:edits.get(key),pointer:e.pointerId,changed:false,editable:mode==='current'};
+ graphCanvas.setPointerCapture(e.pointerId);scheduleGraphDraw();e.preventDefault();
+});
+graphCanvas.addEventListener('pointermove',e=>{
+ const drag=graphDrag;if(!drag||drag.pointer!==e.pointerId)return;
+ const pos=graphPointFrom(e);
+ if(drag.rotation){graphYaw=drag.yaw+(pos.x-drag.x)*.009;scheduleGraphDraw();return}
+ if(!drag.editable)return;
+ if(Math.abs(pos.y-drag.startY)<2&&!drag.changed)return;
+ const t=tables[Number($('tables').value)],original=value(t,bin,drag.index);
+ if(!Number.isFinite(original))return;
+ const delta=(drag.startY-pos.y)*graphSpan/Math.max(75,graphCanvas.clientHeight*.73);
+ const next=graphQuantize(t,drag.startValue+delta);if(!Number.isFinite(next))return;
+ const key=editKey(t,drag.index);
+ if(Math.abs(next-original)<1e-9)edits.delete(key);
+ else edits.set(key,{table:t.name,offset:t.a,bits:t.bits,row:Math.floor(drag.index/t.c),column:drag.index%t.c,index:drag.index,original,value:next});
+ drag.changed=drag.changed||Math.abs(next-drag.startValue)>1e-9;
+ scheduleGraphDraw();e.preventDefault();
+});
+function finishGraphDrag(cancelled){
+ const drag=graphDrag;if(!drag)return;graphDrag=null;
+ if(drag.rotation)return;
+ const t=tables[Number($('tables').value)];if(!t)return;
+ const key=editKey(t,drag.index),after=edits.get(key);
+ if(cancelled){if(drag.prior)edits.set(key,drag.prior);else edits.delete(key)}
+ else if(drag.changed&&Math.abs((after?.value??value(t,bin,drag.index))-(drag.prior?.value??drag.startValue))>1e-9){
+  history.push([[key,drag.prior]]);if(history.length>100)history.shift();
+ }
+ scheduleGraphDraw();
+}
+graphCanvas.addEventListener('pointerup',()=>finishGraphDrag(false));
+graphCanvas.addEventListener('pointercancel',()=>finishGraphDrag(true));
+graphCanvas.addEventListener('lostpointercapture',()=>{if(graphDrag)finishGraphDrag(false)});
+$('viewMode').onchange=()=>{
+ graphViewMode=$('viewMode').value;
+ const t=tables[Number($('tables').value)];if(t&&chosen.size)graphRow=Math.floor([...chosen][0]/t.c);
+ $('grid').hidden=graphViewMode!=='table';$('graphStage').hidden=graphViewMode==='table';render();
+};
+$('graphPrev').onclick=()=>{graphRow=Math.max(0,graphRow-1);drawMapGraph()};
+$('graphNext').onclick=()=>{const t=tables[Number($('tables').value)];graphRow=Math.min((t?.r||1)-1,graphRow+1);drawMapGraph()};
+new ResizeObserver(()=>{if(graphViewMode!=='table')scheduleGraphDraw()}).observe($('graphStage'));
+
 function render(){if(graphViewMode!=='table'){$('grid').hidden=true;$('graphStage').hidden=false;['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));drawMapGraph();return;}$('grid').hidden=false;$('graphStage').hidden=true;let t=tables[Number($('tables').value)],g=$('grid'),sx=g.scrollLeft,sy=g.scrollTop;g.replaceChildren();$('detail').textContent='';$('draft').textContent='';['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));if(!t||!bin){g.textContent=tr('เปิดไฟล์ BIN และ XDF ด้านบนเพื่อแสดงตาราง','Open BIN and XDF above to display the map');return;}$('desc').textContent=t.desc||tr('นิยามจาก XDF ยังไม่ยืนยันหน้าที่','XDF definition; function not verified');if(t.a+t.r*t.c*t.bits/8>bin.byteLength){$('stat').textContent=tr('ตำแหน่งเกินขนาด BIN','Address outside BIN');return}let diff=0;for(let i=0;i<t.r*t.c;i++){let b=value(t,stock,i);if(b!==null&&b!==currentValue(t,i))diff++}$('stat').textContent=t.r+' × '+t.c+' • '+tr('แก้ไขร่าง ','Draft edits ')+edits.size+(stock?' • '+diff+' / '+t.r*t.c+' '+tr('ช่องต่าง','different cells'):'');if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('grid').textContent=tr('เลือก BIN อ้างอิงขนาดเท่ากันก่อน','Choose an equal-size reference BIN first');return}let tab=document.createElement('table');const visible=Array.from({length:t.r*t.c},(_,i)=>fmt(currentValue(t,i)));const maxDigits=Math.max(4,...visible.map(s=>s.length));const axisDigits=Math.max(4,...Array.from({length:t.r},(_,r)=>axisVal(t,1,r,bin).length));const cellBase=Math.min(100,Math.max(54,18+maxDigits*7));const axisBase=Math.min(160,Math.max(94,23+axisDigits*8));tab.style.fontSize=(Math.max(7,Math.min(22,12*scale)))+'px';tab.style.setProperty('--cellw',(cellBase*scale)+'px');tab.style.setProperty('--axisw',(axisBase*scale)+'px');tab.style.setProperty('--cellh',(25*scale)+'px');tab.style.width=((t.c*cellBase+axisBase)*scale+1*(t.c+1))+'px';let vals=Array.from({length:t.r*t.c},(_,i)=>value(t,mode==='reference'?stock:bin,i)).filter(Number.isFinite),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):0;let head=tab.insertRow();for(let c=-1;c<t.c;c++){let q=document.createElement('th');q.textContent=c<0?'#':axisVal(t,0,c,mode==='reference'?stock:bin);head.append(q)}for(let r=0;r<t.r;r++){let row=tab.insertRow();row.insertCell().textContent=axisVal(t,1,r,mode==='reference'?stock:bin);for(let c=0;c<t.c;c++){let i=r*t.c+c,cell=row.insertCell(),a=currentValue(t,i),b=value(t,stock,i),d=b===null||b===0?null:(a-b)/Math.abs(b)*100;let x=mode==='reference'?b:a,ratio=hi===lo ? .5 : Math.max(0,Math.min(1,(x-lo)/(hi-lo)));cell.textContent=mode==='delta'?fmt(d)+(d===null?'':'%'):fmt(x);if(mode!=='delta'&&Number.isFinite(x))cell.style.backgroundColor='hsl('+Math.round(225-205*ratio)+' 72% '+(ratio>.65?30:26)+'%)';if(mode==='delta'&&b!==null&&a!==b)cell.classList.add(a>b?'up':'down');if(edits.has(editKey(t,i))&&mode!=='reference')cell.classList.add('draftEdit');if(chosen.has(i))cell.classList.add('selected');cell.dataset.i=i}}g.append(tab);g.scrollLeft=sx;g.scrollTop=sy}
 function options(){let select=$('tables');select.replaceChildren();let groups=new Map();tables.forEach((t,i)=>{if(!groups.has(t.cat)){let g=document.createElement('optgroup');g.label=t.cat;groups.set(t.cat,g);select.append(g)}let o=document.createElement('option');o.textContent=t.name;o.value=i;groups.get(t.cat).append(o)});chosen.clear();render();msg(tr('อ่านตารางที่รองรับได้ ','Supported tables loaded: ')+tables.length+tr(' • เทียบตามตำแหน่งช่อง ไม่ใช่การเทียบแกนที่เปลี่ยนแล้ว',' • Comparison by cell index, not resampled axes'))}
 for(let id of ['bin','stock','xdf'])$(id).onchange=async()=>{let f=$(id).files[0];if(!f)return;if(id!=='stock'){activeModel=null;resetDraft();updateVehicleIdentity(null)}try{if(f.size>16*1024*1024)throw Error(tr('ไฟล์ใหญ่เกิน 16 MB','File exceeds 16 MB'));if(id==='xdf'){tables=parse(await f.text());options()}else{let b=await f.arrayBuffer();if(id==='bin'){bin=b;flashLoaded=null;}else stock=b;chosen.clear();render();msg(f.name+' • '+f.size+' B'+(stock&&bin&&stock.byteLength!==bin.byteLength?' • '+tr('ขนาด BIN ไม่ตรงกัน','BIN size mismatch'):''))}}catch(e){if(id==='xdf'){tables=[];options()}else{if(id==='bin')bin=null;else stock=null;render()}msg(e.message)}if(bin&&tables.length){$('filePanel').open=false;if(pickModel&&!(pickModel.pairs||[]).length&&tables.some(t=>t.a+t.r*t.c*t.bits/8<=bin.byteLength)){activeModel=pickModel;updateVehicleIdentity(pickModel,'local');pairIdentity=null;$('cloudModal').classList.add('hidden');$('offline').textContent=tr('เปิดไฟล์จากเครื่อง • ร่างเท่านั้น','Local files • Draft only')}}};
-$('tables').onchange=()=>{chosen.clear();render();if(focusGrid)fit29()};for(let k of ['current','reference','delta'])$(k).onclick=()=>{mode=k;render()};$('clear').onclick=()=>{chosen.clear();render()};$('preview').textContent=tr('ใช้ค่าร่าง %','Apply draft %');$('saveDraft').textContent=tr('บันทึกร่าง','Save draft');$('undoDraft').textContent=tr('ย้อนกลับ','Undo');$('saveDraft').onclick=saveDraft;$('undoDraft').onclick=()=>{let batch=history.pop();if(batch){for(const [key,old] of batch){if(old)edits.set(key,old);else edits.delete(key)}render()}};$('preview').onclick=()=>changeDraft(Number($('pct').value));let gestureMode='select';function setGesture(v){gestureMode=v;pan=v!=='select';for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).classList.toggle('active',v===k);$('grid').classList.toggle('zooming',v==='zoom');$('grid').classList.toggle('selecting',v==='select')}
+$('tables').onchange=()=>{chosen.clear();render();if(focusGrid)fit29()};for(let k of ['current','reference','delta'])$(k).onclick=()=>{mode=k;render()};$('clear').onclick=()=>{chosen.clear();render()};$('preview').textContent=tr('ใช้ค่าร่าง %','Apply draft %');$('saveDraft').textContent=tr('บันทึกร่าง','Save draft');$('undoDraft').textContent=tr('ย้อนกลับ','Undo');$('saveDraft').onclick=saveDraft;$('undoDraft').onclick=()=>{let batch=history.pop();if(batch){for(const [key,old] of batch){if(old)edits.set(key,old);else edits.delete(key)}render()}};$('preview').onclick=()=>changeDraft(Number($('pct').value));let gestureMode='select';function setGesture(v){gestureMode=v;pan=v!=='select';$('gesturePick').value=v;for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).classList.toggle('active',v===k);$('grid').classList.toggle('zooming',v==='zoom');$('grid').classList.toggle('selecting',v==='select')}
 function setZoom(v){scale=Math.max(.08,Math.min(2,v));$('zoomRange').value=Math.round(scale*100);$('zoomLabel').textContent=Math.round(scale*100)+'%';render()}
 $('zoomMode').textContent=tr('ซูม','Zoom');$('fitGrid').textContent=tr('พอดีจอ','Fit');$('modelPick').textContent=tr('เลือกรถ','Vehicle');$('modelPick').onclick=()=>openCloud();for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).onclick=()=>setGesture(k);$('zoomRange').oninput=()=>setZoom(Number($('zoomRange').value)/100);$('resetGrid').onclick=()=>setZoom(1);let focusGrid=false, touchState=null, mouseState=null, pendingZoom=0, zoomRAF=0;
 const g29=$('grid');
@@ -2425,7 +2482,7 @@ g29.addEventListener('mousedown',e=>{if(e.button!==0)return;e.preventDefault();m
 window.addEventListener('mousemove',e=>{if(mouseState)move29(mouseState,e.clientX,e.clientY)});
 window.addEventListener('mouseup',e=>{if(mouseState&&gestureMode==='select'&&!mouseState.moved)select29(mouseState,e.clientX,e.clientY);mouseState=null});
 document.addEventListener('dblclick',e=>e.preventDefault(),{passive:false});document.addEventListener('gesturestart',e=>e.preventDefault(),{passive:false});
-setGesture('pan');for(const [id,step] of [['minusPct',-1],['plusPct',1]])$(id).onclick=()=>{$('pct').value=Math.max(-100,Math.min(100,Math.abs(Number($('pct').value)||0)*step));$('preview').click()};msg(tr('เลือก BIN และ XDF จากไฟล์ในเครื่อง','Select BIN and XDF from local files'));render();
+$('gesturePick').onchange=()=>setGesture($('gesturePick').value);$('moreEdit').textContent=tr('เพิ่มเติม ▾','More ▾');$('moreEdit').onclick=()=>{const area=$('advancedEdit');area.hidden=!area.hidden;$('moreEdit').textContent=area.hidden?tr('เพิ่มเติม ▾','More ▾'):tr('ซ่อน ▴','Hide ▴')};setGesture('pan');for(const [id,step] of [['minusPct',-1],['plusPct',1]])$(id).onclick=()=>{$('pct').value=Math.max(-100,Math.min(100,Math.abs(Number($('pct').value)||0)*step));$('preview').click()};msg(tr('เลือก BIN และ XDF จากไฟล์ในเครื่อง','Select BIN and XDF from local files'));render();
 
 const decode64=s=>new TextDecoder().decode(Uint8Array.from(atob(s),c=>c.charCodeAt(0)));
 let modelCatalog=[];try{modelCatalog=JSON.parse(decode64('__MODELS_B64__'))}catch(e){}
@@ -2597,7 +2654,7 @@ async function autoADV(){
 /* Live language switching: do not reload the page or change map edits. */
 function setTuneLanguage(next){
  const value=Boolean(next);if(value===th)return;
- th=value;document.documentElement.lang=th?'th':'en';
+ th=value;document.documentElement.lang=th?'th':'en';$('gesturePick').querySelector('[value=pan]').textContent=tr('เลื่อน','Pan');$('gesturePick').querySelector('[value=select]').textContent=tr('เลือกช่อง','Select');$('gesturePick').querySelector('[value=zoom]').textContent=tr('ซูม','Zoom');$('viewMode').querySelector('[value=table]').textContent=tr('ตาราง','Table');$('viewMode').querySelector('[value=2d]').textContent=tr('กราฟ 2D','2D Graph');$('viewMode').querySelector('[value=3d]').textContent=tr('กราฟ 3D','3D Graph');$('moreEdit').textContent=$('advancedEdit').hidden?tr('เพิ่มเติม ▾','More ▾'):tr('ซ่อน ▴','Hide ▴');
  const lex={
   modelPick:['เลือกรถ','Select vehicle'],openCloud:['เลือกรถ / คลัง Cloud','Vehicle / Cloud library'],
   current:['ปัจจุบัน','Current'],reference:['อ้างอิง','Reference'],delta:['ส่วนต่าง %','Delta %'],

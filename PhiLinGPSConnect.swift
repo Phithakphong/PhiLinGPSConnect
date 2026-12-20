@@ -183,6 +183,28 @@ private enum PhiTheme: String, CaseIterable, Identifiable {
         case .rainbow: return Color(red: 0.98, green: 0.32, blue: 0.55)
         }
     }
+    var primaryHex: String {
+        switch self {
+        case .cyan: return "#00FFFF"
+        case .purple: return "#AD5CFF"
+        case .green: return "#33D499"
+        case .orange: return "#FAA12E"
+        case .red: return "#F25454"
+        case .twotone: return "#38D6F7"
+        case .rainbow: return "#FA528C"
+        }
+    }
+    var secondaryHex: String {
+        switch self {
+        case .cyan: return "#60A5FA"
+        case .purple: return "#39D5FF"
+        case .green: return "#86EFAC"
+        case .orange: return "#FACC15"
+        case .red: return "#F59E0B"
+        case .twotone: return "#A78BFA"
+        case .rainbow: return "#34D399"
+        }
+    }
     var secondary: Color {
         switch self {
         case .cyan: return Color(red: 0.22, green: 0.84, blue: 0.97)
@@ -620,7 +642,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 Image(systemName: symbol).font(.title2).foregroundColor(accent).frame(width:32,height:38).background(accent.opacity(0.16)).cornerRadius(12)
                 VStack(alignment:.leading,spacing:5) { Text(name).font(.subheadline).foregroundColor(.white); if !detail.isEmpty { Text(detail).font(.caption).foregroundColor(.secondary) } }
                 Spacer(); Image(systemName:"chevron.right").foregroundColor(accent.opacity(0.75))
-            }.padding(8).frame(minHeight:64).background(Color.white.opacity(0.07)).overlay(RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.35), lineWidth: 1)).cornerRadius(16)
+            }.padding(8).frame(minHeight:64).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.30), lineWidth: 1)).cornerRadius(16)
         }.buttonStyle(.plain).disabled(seat.simActive && [13,15,16].contains(target))
     }
     var body: some Scene {
@@ -638,15 +660,15 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                              Button { page = 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }
                              Spacer()
                              Button("TH/EN") { thai.toggle() }
-                         }.font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 4) }
-                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on},onExit:{tuneFocused=false;page=0}).id(thai).frame(maxWidth:.infinity,maxHeight:.infinity)
+                         }.font(.caption.bold()).foregroundColor(accent).padding(.horizontal, 10).padding(.vertical, 5).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.28))).cornerRadius(12).padding(.horizontal,8) }
+                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,theme:appTheme,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on},onExit:{tuneFocused=false;page=0}).id(thai).frame(maxWidth:.infinity,maxHeight:.infinity)
                      }.padding(.bottom,12).onDisappear{tuneFocused=false}
                  } else if page == 11 {
                      AFRLabView(seat:seat,thai:thai,accent:accent,onSearch:{page=9},onHome:{page=0}).padding(.horizontal,8).padding(.bottom,14)
                  } else { ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
-                            Text("PhiLinapp 1.8.29").font(.title2.bold()).foregroundColor(accent)
+                            Text("PhiLinapp "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.32")).font(.title2.bold()).foregroundColor(accent)
                             Spacer()
                             Menu {
                                 ForEach(PhiTheme.allCases) { option in
@@ -698,7 +720,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         }
                         if page == 2 {
                         Text("Wi-Fi: PhiLin • 192.168.4.1").font(.caption)
-                        Text("Wi-Fi password: Luxury610 • App V1.8.29").font(.caption)
+                        Text("Wi-Fi password: Luxury610 • App V"+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.32")).font(.caption)
                         Text(labels[status] ?? status).foregroundColor(status == "connected" ? .green : .orange)
                         }
                         if page == 3 {
@@ -756,7 +778,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         } catch { if !Task.isCancelled { live = [:] } }
                         try? await Task.sleep(nanoseconds: 400_000_000)
                     }
-                }.background(Color(red: 0.03, green: 0.07, blue: 0.12)).preferredColorScheme(.dark).onAppear { gps.prepareLocation(); gps.autoGPS(); OrientationDelegate.rotate(page == 1) }.onChange(of: page) { p in OrientationDelegate.rotate(p == 1) }
+                }.tint(accent).background(Color(red: 0.03, green: 0.07, blue: 0.12)).preferredColorScheme(.dark).onAppear { gps.prepareLocation(); gps.autoGPS(); OrientationDelegate.rotate(page == 1) }.onChange(of: page) { p in OrientationDelegate.rotate(p == 1) }
             }
         }
     }
@@ -1947,6 +1969,7 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
  let thai: Bool
  var autoADV:Bool=false
  var browse:Bool=false
+ var theme:String="green"
  var profileID:String=""
  var onPair:(AFRProfile)->Void={_ in}
  var onFocus:(Bool)->Void={_ in}
@@ -2017,7 +2040,7 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
      let slim:[[String:Any]]=models.map{["id":$0.id,"name":$0.name,"family":$0.family,"ecuCode":$0.ecuCode,"hasBin":$0.hasBin,"hasXdf":$0.hasXdf,"pairs":($0.afrProfiles ?? []).map{p in ["id":p.id,"binSHA":p.binSHA,"xdfSHA":p.xdfSHA,"binName":p.binName,"xdfName":p.xdfName]}]}
      let data=(try? JSONSerialization.data(withJSONObject:slim)) ?? Data("[]".utf8)
      let pair=Self.saved()
-     let html=Self.html.replacingOccurrences(of:"__TH__",with:thai ? "true":"false").replacingOccurrences(of:"__AUTO_ADV__",with:autoADV ? "true":"false").replacingOccurrences(of:"__BROWSE__",with:browse ? "true":"false").replacingOccurrences(of:"__PROFILE_B64__",with:Data(profileID.utf8).base64EncodedString()).replacingOccurrences(of:"__MODELS_B64__",with:data.base64EncodedString()).replacingOccurrences(of:"__BASE_B64__",with:Data((pair["base"] ?? UserDefaults.standard.string(forKey:"ecuAPIBase") ?? "").utf8).base64EncodedString()).replacingOccurrences(of:"__KEY_B64__",with:Data((pair["key"] ?? "").utf8).base64EncodedString())
+     let html=Self.html.replacingOccurrences(of:"__PHI_ACCENT__",with:phiTheme(theme).primaryHex).replacingOccurrences(of:"__PHI_SECONDARY__",with:phiTheme(theme).secondaryHex).replacingOccurrences(of:"__TH__",with:thai ? "true":"false").replacingOccurrences(of:"__AUTO_ADV__",with:autoADV ? "true":"false").replacingOccurrences(of:"__BROWSE__",with:browse ? "true":"false").replacingOccurrences(of:"__PROFILE_B64__",with:Data(profileID.utf8).base64EncodedString()).replacingOccurrences(of:"__MODELS_B64__",with:data.base64EncodedString()).replacingOccurrences(of:"__BASE_B64__",with:Data((pair["base"] ?? UserDefaults.standard.string(forKey:"ecuAPIBase") ?? "").utf8).base64EncodedString()).replacingOccurrences(of:"__KEY_B64__",with:Data((pair["key"] ?? "").utf8).base64EncodedString())
      web.loadHTMLString(html,baseURL:nil);return web
  }
  static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator){uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneCloud");uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneFocus");for name in ["offlinePair","selectPair","tuneDraft"]{uiView.configuration.userContentController.removeScriptMessageHandler(forName:name,contentWorld:.page)}}

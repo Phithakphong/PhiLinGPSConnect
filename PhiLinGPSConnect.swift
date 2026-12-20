@@ -653,7 +653,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                 let status = gps.status == "connected" && l == nil ? "waiting" : gps.status
                 let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
                 Group { if page == 12 {
-                    NativeDash(index: dash, data: direct ? seat.values : live, thai: thai).overlay(alignment: .topLeading) { Button { page = 4 } label: { Image(systemName: "chevron.left").padding(12) } }.onLongPressGesture { page = 4 }
+                    NativeDash(index: dash, data: direct ? seat.values : live, thai: thai).overlay(alignment: .topLeading) { Button { page = 4 } label: { Image(systemName: "chevron.left").padding(12) } }.overlay(alignment:.topTrailing) { Button("TH/EN") { thai.toggle() }.font(.caption.bold()).padding(.horizontal,12).padding(.vertical,8).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius:10).stroke(accent.opacity(0.4))).cornerRadius(10).padding(8) }.onLongPressGesture { page = 4 }
                 } else if page == 8 || page == 9 || page == 10 {
                      VStack(spacing: 0) {
                          if !tuneFocused { HStack(spacing: 12) {

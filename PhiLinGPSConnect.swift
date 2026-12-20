@@ -639,7 +639,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                              Spacer()
                              Button("TH/EN") { thai.toggle() }
                          }.font(.caption.bold()).padding(.horizontal, 10).padding(.vertical, 4) }
-                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on}).id(thai).frame(maxWidth:.infinity,maxHeight:.infinity)
+                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on},onExit:{tuneFocused=false;page=0}).id(thai).frame(maxWidth:.infinity,maxHeight:.infinity)
                      }.padding(.bottom,12).onDisappear{tuneFocused=false}
                  } else if page == 11 {
                      AFRLabView(seat:seat,thai:thai,accent:accent,onSearch:{page=9},onHome:{page=0}).padding(.horizontal,8).padding(.bottom,14)
@@ -1950,6 +1950,7 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
  var profileID:String=""
  var onPair:(AFRProfile)->Void={_ in}
  var onFocus:(Bool)->Void={_ in}
+ var onExit:()->Void={}
  private static let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword,kSecAttrService as String:"PhiLin.Tune.Cloud",kSecAttrAccount as String:"v1"]
  static func saved() -> [String:String] {
     var q=query
@@ -1972,7 +1973,8 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
  final class Coordinator: NSObject, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
      var onPair:(AFRProfile)->Void
      var onFocus:(Bool)->Void
-     init(_ onPair:@escaping (AFRProfile)->Void,_ onFocus:@escaping (Bool)->Void){self.onPair=onPair;self.onFocus=onFocus}
+     var onExit:()->Void
+     init(_ onPair:@escaping (AFRProfile)->Void,_ onFocus:@escaping (Bool)->Void,_ onExit:@escaping ()->Void){self.onPair=onPair;self.onFocus=onFocus;self.onExit=onExit}
      func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage,replyHandler:@escaping (Any?,String?)->Void){
          guard message.frameInfo.isMainFrame,let value=message.body as? String else{replyHandler(nil,"Invalid request");return}
          if message.name=="offlinePair" {
@@ -1996,14 +1998,15 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
      }
      func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
          if message.name=="tuneFocus",message.frameInfo.isMainFrame {onFocus((message.body as? String)=="1");return}
+         if message.name=="tuneExit",message.frameInfo.isMainFrame {DispatchQueue.main.async {self.onExit()};return}
          guard message.name == "tuneCloud", let v = message.body as? [String:String], let base=v["base"], let key=v["key"], let u=URL(string:base), u.scheme=="https",u.host != nil else { return }
          guard message.frameInfo.isMainFrame else {return}
          if !PhiLinTuneStudioWeb.persist(["base":base,"key":key]) {message.webView?.evaluateJavaScript("storageError()", completionHandler:nil)}
      }
  }
- func makeCoordinator() -> Coordinator { Coordinator(onPair,onFocus) }
+ func makeCoordinator() -> Coordinator { Coordinator(onPair,onFocus,onExit) }
  func makeUIView(context: Context) -> WKWebView {
-     let cfg=WKWebViewConfiguration();cfg.userContentController.add(context.coordinator,name:"tuneCloud");cfg.userContentController.add(context.coordinator,name:"tuneFocus");for name in ["offlinePair","selectPair","tuneDraft"]{cfg.userContentController.addScriptMessageHandler(context.coordinator,contentWorld:.page,name:name)};BundledVehiclePhotos.shared?.inject(cfg.userContentController)
+     let cfg=WKWebViewConfiguration();cfg.userContentController.add(context.coordinator,name:"tuneCloud");cfg.userContentController.add(context.coordinator,name:"tuneFocus");cfg.userContentController.add(context.coordinator,name:"tuneExit");for name in ["offlinePair","selectPair","tuneDraft"]{cfg.userContentController.addScriptMessageHandler(context.coordinator,contentWorld:.page,name:name)};BundledVehiclePhotos.shared?.inject(cfg.userContentController)
      if autoADV,let u=Bundle.main.url(forResource:"adv160_reference",withExtension:"json"),let d=try? Data(contentsOf:u),let ref=try? JSONDecoder().decode([String:String].self,from:d) {
          func inject(_ js:String){cfg.userContentController.addUserScript(WKUserScript(source:js,injectionTime:.atDocumentStart,forMainFrameOnly:true))}
          inject("window.advRef={bin:'',xdf:''};")
@@ -2176,7 +2179,7 @@ async function downloadCloud(m,f){if(!f||!Number.isInteger(f.size)||f.size<1||f.
 function picked(id){let v=$(id).value;return v===''?null:cloudFiles[Number(v)]}
 async function loadPair(){if(cloudBusy||!pickModel)return;let m=pickModel,b=picked('cloudBin'),x=picked('cloudXdf'),ref=picked('cloudStock');if(!b||!x){cs(tr('กรุณาเลือก BIN และ XDF','Choose BIN and XDF'));return}setBusy(true);try{cs(tr('กำลังดาวน์โหลดและตรวจสอบไฟล์…','Downloading and verifying files…'));let [bb,xx,rr]=await Promise.all([downloadCloud(m,b),downloadCloud(m,x),ref?downloadCloud(m,ref):Promise.resolve(null)]);let parsed=parse(new TextDecoder().decode(xx));if(!parsed.length||!parsed.some(t=>t.a+t.r*t.c*t.bits/8<=bb.byteLength))throw Error(tr('XDF ไม่มีตารางที่รองรับหรือขนาด BIN ไม่ตรง','No supported XDF tables or BIN size mismatch'));if(rr&&rr.byteLength!==bb.byteLength)throw Error(tr('ขนาด BIN อ้างอิงไม่ตรง','Reference BIN size mismatch'));resetDraft();pairIdentity={ecu:m.ecuCode,binSHA:b.sha256,xdfSHA:x.sha256};bin=bb;stock=rr;flashLoaded={id:m.id,name:b.name,meta:b,bytes:bb,reference:rr};tables=parsed;mode='current';activeModel=m;options();$('activeModel').textContent=m.name+' • '+m.id;$('cloudModal').classList.add('hidden');cs(tr('เปิดไฟล์สำเร็จ','Files loaded'))}catch(e){cs(e.message)}finally{setBusy(false)}}
 async function uploadCloud(archive=false){if(cloudBusy||(!archive&&!pickModel))return;let f=$(archive?'archiveFile':'uploadFile').files[0];if(!f){cs(tr('เลือกไฟล์ก่อน','Choose a file first'));return}let kind=f.name.split('.').pop().toLowerCase();if(f.size<1||f.size>16*1024*1024||!(archive?kind==='zip':['bin','xdf'].includes(kind))){cs(tr('ไฟล์ไม่ถูกต้องหรือเกิน 16 MB','Invalid file or exceeds 16 MB'));return}setBusy(true);let success=false;try{cs(tr('กำลังอัปโหลดขึ้น Cloud…','Uploading to cloud…'));let data=await f.arrayBuffer(),d=await(await api(archive?'/v1/cloud/import':'/v1/cloud/upload?'+qp({model:pickModel.id,kind,name:f.name}),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:data})).json();if(d.sha256!==await sha256(data))throw Error(tr('ผลตรวจสอบไฟล์ไม่ตรง','Upload hash mismatch'));success=true;$(archive?'archiveFile':'uploadFile').value='';cs(tr('อัปโหลดและตรวจสอบสำเร็จ','Uploaded and verified'))}catch(e){cs(e.message)}finally{setBusy(false)}if(success){await refreshCatalog();if(pickModel)await selectModel(pickModel,false)}}
-$('openCloud').onclick=openCloud;$('activeModel').onclick=openCloud;$('cloudClose').onclick=()=>{if(!cloudBusy)$('cloudModal').classList.add('hidden')};$('cloudBack').onclick=showModels;$('modelSearch').oninput=drawModels;$('familyFilter').onchange=drawModels;$('refreshCloud').onclick=()=>{if(pickModel)selectModel(pickModel,false);else{drawModels();refreshCatalog()}};$('connectCloud').onclick=async()=>{if(cloudBusy)return;setBusy(true);let ok=false;try{let validated=settings();await api('/v1/cloud/status');if(validated.base!==settings().base||validated.key!==settings().key)return;storeSettings();$('cloudConfig').open=false;cs(tr('เชื่อมต่อ Cloud แล้ว','Cloud connected'));ok=true}catch(e){cs(e.message)}finally{setBusy(false)}if(ok){await refreshCatalog();if(pickModel)await selectModel(pickModel)}};$('loadPair').onclick=loadPair;$('uploadButton').onclick=()=>uploadCloud(false);$('archiveButton').onclick=()=>uploadCloud(true);
+$('openCloud').onclick=openCloud;$('activeModel').onclick=openCloud;$('cloudClose').onclick=()=>{if(cloudBusy)return;if(!bin||!tables.length){try{if(window.webkit?.messageHandlers?.tuneExit)window.webkit.messageHandlers.tuneExit.postMessage('home');else window.TuneCloud?.exitPicker()}catch(e){};return}$('cloudModal').classList.add('hidden')};$('cloudBack').onclick=showModels;$('modelSearch').oninput=drawModels;$('familyFilter').onchange=drawModels;$('refreshCloud').onclick=()=>{if(pickModel)selectModel(pickModel,false);else{drawModels();refreshCatalog()}};$('connectCloud').onclick=async()=>{if(cloudBusy)return;setBusy(true);let ok=false;try{let validated=settings();await api('/v1/cloud/status');if(validated.base!==settings().base||validated.key!==settings().key)return;storeSettings();$('cloudConfig').open=false;cs(tr('เชื่อมต่อ Cloud แล้ว','Cloud connected'));ok=true}catch(e){cs(e.message)}finally{setBusy(false)}if(ok){await refreshCatalog();if(pickModel)await selectModel(pickModel)}};$('loadPair').onclick=loadPair;$('uploadButton').onclick=()=>uploadCloud(false);$('archiveButton').onclick=()=>uploadCloud(true);
 function storageError(){$('configTitle').textContent=tr('บันทึกหรือลบรหัสไม่ได้','Credential storage failed');$('cloudConfig').open=true}
 $('forget').textContent=tr('ลืมรหัส','Forget key');
 $('forget').onclick=()=>{

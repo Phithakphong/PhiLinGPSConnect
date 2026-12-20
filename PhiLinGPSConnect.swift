@@ -661,10 +661,21 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                              Spacer()
                              Button("TH/EN") { thai.toggle() }
                          }.font(.caption.bold()).foregroundColor(accent).padding(.horizontal, 10).padding(.vertical, 5).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.28))).cornerRadius(12).padding(.horizontal,8) }
-                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,theme:appTheme,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on},onExit:{tuneFocused=false;page=0}).id(thai).frame(maxWidth:.infinity,maxHeight:.infinity)
+                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,theme:appTheme,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on},onExit:{tuneFocused=false;page=0}).id("tune-\(page)-\(seat.simActive)").frame(maxWidth:.infinity,maxHeight:.infinity)
                      }.padding(.bottom,12).onDisappear{tuneFocused=false}
                  } else if page == 11 {
-                     AFRLabView(seat:seat,thai:thai,accent:accent,onSearch:{page=9},onHome:{page=0}).padding(.horizontal,8).padding(.bottom,14)
+                     VStack(spacing:6) {
+                         HStack(spacing:12) {
+                             Button { page=0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }
+                             Spacer()
+                             Menu { ForEach(PhiTheme.allCases) { option in Button(option.label(thai)) { appTheme=option.rawValue } } }
+                                label: { Label(theme.label(thai),systemImage:"paintpalette.fill") }
+                             Button("TH/EN") { thai.toggle() }
+                         }.font(.caption.bold()).foregroundColor(accent).padding(.horizontal,12).padding(.vertical,7)
+                          .background(Color(red:0.10,green:0.15,blue:0.21))
+                          .overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.28))).cornerRadius(12)
+                         AFRLabView(seat:seat,thai:thai,accent:accent,onSearch:{page=9},onHome:{page=0})
+                     }.padding(.horizontal,8).padding(.bottom,14)
                  } else { ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
@@ -2044,7 +2055,15 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
      web.loadHTMLString(html,baseURL:nil);return web
  }
  static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator){uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneCloud");uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneFocus");for name in ["offlinePair","selectPair","tuneDraft"]{uiView.configuration.userContentController.removeScriptMessageHandler(forName:name,contentWorld:.page)}}
- func updateUIView(_ uiView: WKWebView, context: Context) {}
+ func updateUIView(_ uiView: WKWebView, context: Context) {
+     let color=phiTheme(theme)
+     let script = """
+     document.documentElement.style.setProperty('--phi-accent','\(color.primaryHex)');
+     document.documentElement.style.setProperty('--phi-secondary','\(color.secondaryHex)');
+     if(typeof setTuneLanguage==='function'){setTuneLanguage(\(thai ? "true" : "false"));}
+     """
+     uiView.evaluateJavaScript(script,completionHandler:nil)
+ }
  private static let html = #"""
 <!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src https:; img-src data:; base-uri 'none'; form-action 'none'"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no"><style>
 *{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden}body{display:flex;flex-direction:column;gap:3px;background:#07101d;color:#edf5ff;font:12px -apple-system,BlinkMacSystemFont,Roboto,sans-serif;padding:4px}header{display:flex;align-items:center;justify-content:space-between;gap:6px;color:#6ed7ff;min-height:20px}header strong{font-size:15px;font-style:italic}small,p{color:#a6bed3;margin:0}#offline{font-size:10px;color:#f7ce83}#filePanel{border:1px solid #254664;border-radius:5px;background:#101e31;padding:3px 6px}summary{cursor:pointer;color:#bce7ff;font-weight:700}.inputs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin-top:4px}label{display:block;color:#a5b6ca;font-size:10px}input,select,button{font:inherit;color:#eef7ff;background:linear-gradient(#1c3652,#0d2035);border:1px solid #3e78a4;border-radius:5px;padding:5px;min-width:0;min-height:28px}input[type=file]{width:100%;font-size:10px}button{cursor:pointer;white-space:nowrap}button.active{background:#075ed2;border-color:#66d8ff}#preview{background:#075a89}#tables{flex:1;width:100%;font-weight:700}#notice{color:#f8cb84;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row{display:flex;gap:4px;align-items:center;flex:none;overflow-x:auto}.row button{flex:0 0 auto}#pct{width:62px;flex:none}#desc,#stat,#detail,#draft{font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}#stat{color:#7dd3fc}#draft{color:#ffdc88}#grid{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;border:1px solid #3084c6;border-radius:4px;touch-action:pan-x pan-y;color:#a9c2dc;background:#091725}table{border-collapse:separate;border-spacing:1px;font-variant-numeric:tabular-nums;white-space:nowrap;width:max-content;min-width:100%}th,td{text-align:center;padding:1px 4px;min-width:var(--cellw,44px);height:var(--cellh,23px);line-height:1.1}th{background:#1b344d;position:sticky;top:0;z-index:2;color:#d4eaff}th:first-child,td:first-child{position:sticky;left:0;z-index:1;background:#152a40;font-weight:700}th:first-child{z-index:3}td{background:#1a2a3f;cursor:pointer;color:#fff;font-weight:600}.up{color:#ffc0a9;background:#792b36}.down{color:#c1eaff;background:#17577d}.selected{outline:2px solid #fff;outline-offset:-2px;box-shadow:inset 0 0 0 4px #07101d}#lock{color:#ffd17c;font-size:9px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.hidden{display:none}

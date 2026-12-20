@@ -2326,7 +2326,82 @@ function parse(txt){let d=new DOMParser().parseFromString(txt,'application/xml')
 function value(t,b,i){if(!b||b.byteLength!==bin?.byteLength||t.a+(i+1)*t.bits/8>b.byteLength)return null;let v=new DataView(b),o=t.a+i*t.bits/8,raw=t.bits===8?(t.f&1?v.getInt8(o):v.getUint8(o)):(t.f&1?v.getInt16(o,!!(t.f&2)):v.getUint16(o,!!(t.f&2)));return raw*t.ab[0]+t.ab[1]}
 function fmt(x){return x==null||!Number.isFinite(Number(x))?'—':Number(Number(x).toFixed(2)).toString()}
 function axisVal(t,k,i,b){let a=tables.find(v=>v.a===t.axes[k]&&v.r*v.c===(k===0?t.c:t.r));return a?fmt(value(a,b,i)):'#'+(i+1)}
-function render(){let t=tables[Number($('tables').value)],g=$('grid'),sx=g.scrollLeft,sy=g.scrollTop;g.replaceChildren();$('detail').textContent='';$('draft').textContent='';['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));if(!t||!bin){g.textContent=tr('เปิดไฟล์ BIN และ XDF ด้านบนเพื่อแสดงตาราง','Open BIN and XDF above to display the map');return;}$('desc').textContent=t.desc||tr('นิยามจาก XDF ยังไม่ยืนยันหน้าที่','XDF definition; function not verified');if(t.a+t.r*t.c*t.bits/8>bin.byteLength){$('stat').textContent=tr('ตำแหน่งเกินขนาด BIN','Address outside BIN');return}let diff=0;for(let i=0;i<t.r*t.c;i++){let b=value(t,stock,i);if(b!==null&&b!==currentValue(t,i))diff++}$('stat').textContent=t.r+' × '+t.c+' • '+tr('แก้ไขร่าง ','Draft edits ')+edits.size+(stock?' • '+diff+' / '+t.r*t.c+' '+tr('ช่องต่าง','different cells'):'');if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('grid').textContent=tr('เลือก BIN อ้างอิงขนาดเท่ากันก่อน','Choose an equal-size reference BIN first');return}let tab=document.createElement('table');const visible=Array.from({length:t.r*t.c},(_,i)=>fmt(currentValue(t,i)));const maxDigits=Math.max(4,...visible.map(s=>s.length));const axisDigits=Math.max(4,...Array.from({length:t.r},(_,r)=>axisVal(t,1,r,bin).length));const cellBase=Math.min(100,Math.max(54,18+maxDigits*7));const axisBase=Math.min(160,Math.max(94,23+axisDigits*8));tab.style.fontSize=(Math.max(7,Math.min(22,12*scale)))+'px';tab.style.setProperty('--cellw',(cellBase*scale)+'px');tab.style.setProperty('--axisw',(axisBase*scale)+'px');tab.style.setProperty('--cellh',(25*scale)+'px');tab.style.width=((t.c*cellBase+axisBase)*scale+1*(t.c+1))+'px';let vals=Array.from({length:t.r*t.c},(_,i)=>value(t,mode==='reference'?stock:bin,i)).filter(Number.isFinite),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):0;let head=tab.insertRow();for(let c=-1;c<t.c;c++){let q=document.createElement('th');q.textContent=c<0?'#':axisVal(t,0,c,mode==='reference'?stock:bin);head.append(q)}for(let r=0;r<t.r;r++){let row=tab.insertRow();row.insertCell().textContent=axisVal(t,1,r,mode==='reference'?stock:bin);for(let c=0;c<t.c;c++){let i=r*t.c+c,cell=row.insertCell(),a=currentValue(t,i),b=value(t,stock,i),d=b===null||b===0?null:(a-b)/Math.abs(b)*100;let x=mode==='reference'?b:a,ratio=hi===lo ? .5 : Math.max(0,Math.min(1,(x-lo)/(hi-lo)));cell.textContent=mode==='delta'?fmt(d)+(d===null?'':'%'):fmt(x);if(mode!=='delta'&&Number.isFinite(x))cell.style.backgroundColor='hsl('+Math.round(225-205*ratio)+' 72% '+(ratio>.65?30:26)+'%)';if(mode==='delta'&&b!==null&&a!==b)cell.classList.add(a>b?'up':'down');if(edits.has(editKey(t,i))&&mode!=='reference')cell.classList.add('draftEdit');if(chosen.has(i))cell.classList.add('selected');cell.dataset.i=i}}g.append(tab);g.scrollLeft=sx;g.scrollTop=sy}
+
+/* 2D & isometric 3D calibration graphs: read-only values with draft-edit overlay */
+let graphViewMode='table',graphRow=0,graphYaw=.75,graphPoints=[],graphDrag=null,graphFrame=0,graphSpan=1;
+const graphCanvas=$('graphCanvas');
+const graphAccent=()=>getComputedStyle(document.documentElement).getPropertyValue('--phi-accent').trim()||'#33d499';
+function graphModel(){
+ const t=tables[Number($('tables').value)];if(!t||!bin)return null;
+ const vals=Array.from({length:t.r*t.c},(_,i)=>{const v=mode==='reference'?value(t,stock,i):currentValue(t,i);
+  if(mode!=='delta')return v;const old=value(t,stock,i);return old===null||old===0||!Number.isFinite(v)?null:(v-old)/Math.abs(old)*100;
+ });
+ const nums=vals.filter(Number.isFinite),a=nums.length?Math.min(...nums):0,b=nums.length?Math.max(...nums):1;
+ const gap=Math.max((b-a)*.1,Math.abs(b)*.03,Math.abs(t.ab?.[0]||1)*2,.005);
+ return {t,vals,lo:a-gap,hi:b+gap};
+}
+function graphStatusMessage(t,idx){
+ if(!t||idx===undefined||idx===null)return tr('แตะจุดแล้วลากขึ้น/ลงเพื่อปรับร่าง','Tap point and drag vertically to edit draft');
+ const r=Math.floor(idx/t.c),c=idx%t.c;
+ return 'X: '+axisVal(t,0,c,bin)+' • Y: '+axisVal(t,1,r,bin)+' • Z: '+fmt(currentValue(t,idx))+' • '+tr('ร่างเท่านั้น','Draft only');
+}
+function graphCanvasContext(){
+ const box=graphCanvas.getBoundingClientRect(),w=Math.max(20,box.width),h=Math.max(20,box.height),dpr=Math.min(2,window.devicePixelRatio||1);
+ const pw=Math.round(w*dpr),ph=Math.round(h*dpr);
+ if(graphCanvas.width!==pw||graphCanvas.height!==ph){graphCanvas.width=pw;graphCanvas.height=ph}
+ const ctx=graphCanvas.getContext('2d');ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+ const grad=ctx.createLinearGradient(0,0,w,h);grad.addColorStop(0,'#102a35');grad.addColorStop(1,'#071520');ctx.fillStyle=grad;ctx.fillRect(0,0,w,h);return {ctx,w,h};
+}
+function graphDot(ctx,p,sel){ctx.beginPath();ctx.arc(p.x,p.y,sel?6:graphViewMode==='3d'?2.2:4.6,0,Math.PI*2);ctx.fillStyle=sel?'#ffcd85':graphAccent();ctx.fill();if(sel){ctx.strokeStyle='#082032';ctx.lineWidth=2;ctx.stroke()}}
+function drawMapGraph(){
+ if(graphViewMode==='table')return;
+ $('grid').hidden=true;$('graphStage').hidden=false;
+ const map=graphModel();if(!map){$('graphStatus').textContent=tr('เลือกไฟล์รถและตารางก่อน','Choose vehicle and map first');return}
+ const t=map.t;
+ if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('graphStatus').textContent=tr('ต้องมี BIN อ้างอิงขนาดตรงกัน','Reference BIN size mismatch');return}
+ $('stat').textContent=t.r+' × '+t.c+' • '+tr('แก้ไขร่าง ','Draft edits ')+edits.size;
+ const line=graphViewMode==='2d'||t.r===1||t.c===1,count=t.c>1?t.c:t.r;
+ graphRow=Math.max(0,Math.min(t.r-1,graphRow));
+ $('graphPrev').hidden=!line||t.c===1;$('graphNext').hidden=!line||t.c===1;
+ $('graphRowLabel').textContent=line?(t.c===1?tr('เส้นโค้ง 2D','2D curve'):tr('แถว ','Row ')+(graphRow+1)+' / '+t.r+' • '+axisVal(t,1,graphRow,bin)):tr('พื้นผิว 3D','3D surface')+' • '+t.r+' × '+t.c;
+ $('graphTip').textContent=mode==='current'?tr('แตะจุดแล้วลากแก้ร่าง','Touch a point, drag to edit draft'):tr('โหมดดูเท่านั้น','View only');
+ const {ctx,w,h}=graphCanvasContext(),span=Math.max(.000001,map.hi-map.lo);graphSpan=span;
+ graphPoints=[];ctx.font='11px -apple-system,Roboto,sans-serif';ctx.textBaseline='middle';
+ if(line){
+  const left=58,right=22,top=26,bottom=42,bw=Math.max(10,w-left-right),bh=Math.max(10,h-top-bottom);
+  const point=(k,v)=>({x:left+(count<2?.5:k/(count-1))*bw,y:top+(1-(v-map.lo)/span)*bh});
+  ctx.strokeStyle='rgba(132,182,161,.18)';ctx.fillStyle='#bed8cf';ctx.lineWidth=1;ctx.textAlign='right';
+  for(let j=0;j<5;j++){let y=top+bh*j/4;ctx.beginPath();ctx.moveTo(left,y);ctx.lineTo(w-right,y);ctx.stroke();ctx.fillText(fmt(map.hi-j*span/4),left-8,y)}
+  for(let k=0;k<count;k++){const i=t.c>1?graphRow*t.c+k:k,v=map.vals[i];if(Number.isFinite(v))graphPoints.push({...point(k,v),i})}
+  if(graphPoints.length){ctx.beginPath();graphPoints.forEach((p,k)=>{if(k)ctx.lineTo(p.x,p.y);else ctx.moveTo(p.x,p.y)});ctx.strokeStyle=graphAccent();ctx.lineWidth=2.8;ctx.stroke();
+   ctx.globalAlpha=.10;ctx.lineTo(graphPoints.at(-1).x,top+bh);ctx.lineTo(graphPoints[0].x,top+bh);ctx.closePath();ctx.fillStyle=graphAccent();ctx.fill();ctx.globalAlpha=1;
+  }
+  ctx.fillStyle='#c3ded2';ctx.textAlign='center';const ticks=Math.min(6,count-1);
+  for(let k=0;k<=ticks;k++){const ix=Math.round(k*Math.max(0,count-1)/Math.max(1,ticks)),x=left+(count<2?.5:ix/(count-1))*bw;ctx.fillText(axisVal(t,t.c>1?0:1,ix,bin),x,top+bh+17)}
+  for(const p of graphPoints)graphDot(ctx,p,chosen.has(p.i));ctx.textAlign='left';ctx.fillText(mode==='delta'?'Δ%':'Z',8,12);
+ }else{
+  const rows=t.r,cols=t.c,ca=Math.cos(graphYaw),sa=Math.sin(graphYaw);
+  const coords=(r,c,v)=>{const x=c/(cols-1)-.5,y=r/(rows-1)-.5,z=(v-map.lo)/span;return{x:w*.5+(x*ca-y*sa)*w*.58,y:h*.59+(x*sa+y*ca)*h*.30-z*h*.35}};
+  const pts=Array.from({length:rows*cols},(_,i)=>{const v=map.vals[i];return Number.isFinite(v)?{...coords(Math.floor(i/cols),i%cols,v),i,v}:null});
+  const sr=Math.max(1,Math.ceil(rows/55)),sc=Math.max(1,Math.ceil(cols/55));
+  ctx.lineWidth=.7;
+  for(let r=0;r<rows-1;r+=sr)for(let c=0;c<cols-1;c+=sc){
+   const r1=Math.min(rows-1,r+sr),c1=Math.min(cols-1,c+sc),quad=[pts[r*cols+c],pts[r*cols+c1],pts[r1*cols+c1],pts[r1*cols+c]];
+   if(quad.some(x=>!x))continue;let v=quad.reduce((sum,p)=>sum+p.v,0)/4,z=Math.max(0,Math.min(1,(v-map.lo)/span));
+   ctx.beginPath();ctx.moveTo(quad[0].x,quad[0].y);quad.slice(1).forEach(p=>ctx.lineTo(p.x,p.y));ctx.closePath();
+   ctx.fillStyle='hsla('+(185-z*53)+',66%,'+(22+z*21)+'%,.78)';ctx.fill();ctx.strokeStyle='rgba(145,224,178,.32)';ctx.stroke();
+  }
+  const step=Math.max(1,Math.ceil(Math.sqrt(rows*cols/2500)));
+  for(let r=0;r<rows;r+=step)for(let c=0;c<cols;c+=step){const p=pts[r*cols+c];if(p)graphPoints.push(p)}
+  for(const idx of chosen){const p=pts[idx];if(p&&!graphPoints.some(x=>x.i===idx))graphPoints.push(p)}
+  for(const p of graphPoints)if(chosen.has(p.i)||rows*cols<1300)graphDot(ctx,p,chosen.has(p.i));
+  ctx.fillStyle='#d4ecdf';ctx.textAlign='left';ctx.fillText('X',w-19,h-12);ctx.fillText('Y',14,h-12);ctx.fillText('Z',w/2,15);
+ }
+ $('graphStatus').textContent=graphStatusMessage(t,[...chosen].find(i=>i<t.r*t.c));
+}
+function scheduleGraphDraw(){if(graphFrame)return;graphFrame=requestAnimationFrame(()=>{graphFrame=0;drawMapGraph()})}
+
+function render(){if(graphViewMode!=='table'){$('grid').hidden=true;$('graphStage').hidden=false;['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));drawMapGraph();return;}$('grid').hidden=false;$('graphStage').hidden=true;let t=tables[Number($('tables').value)],g=$('grid'),sx=g.scrollLeft,sy=g.scrollTop;g.replaceChildren();$('detail').textContent='';$('draft').textContent='';['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));if(!t||!bin){g.textContent=tr('เปิดไฟล์ BIN และ XDF ด้านบนเพื่อแสดงตาราง','Open BIN and XDF above to display the map');return;}$('desc').textContent=t.desc||tr('นิยามจาก XDF ยังไม่ยืนยันหน้าที่','XDF definition; function not verified');if(t.a+t.r*t.c*t.bits/8>bin.byteLength){$('stat').textContent=tr('ตำแหน่งเกินขนาด BIN','Address outside BIN');return}let diff=0;for(let i=0;i<t.r*t.c;i++){let b=value(t,stock,i);if(b!==null&&b!==currentValue(t,i))diff++}$('stat').textContent=t.r+' × '+t.c+' • '+tr('แก้ไขร่าง ','Draft edits ')+edits.size+(stock?' • '+diff+' / '+t.r*t.c+' '+tr('ช่องต่าง','different cells'):'');if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('grid').textContent=tr('เลือก BIN อ้างอิงขนาดเท่ากันก่อน','Choose an equal-size reference BIN first');return}let tab=document.createElement('table');const visible=Array.from({length:t.r*t.c},(_,i)=>fmt(currentValue(t,i)));const maxDigits=Math.max(4,...visible.map(s=>s.length));const axisDigits=Math.max(4,...Array.from({length:t.r},(_,r)=>axisVal(t,1,r,bin).length));const cellBase=Math.min(100,Math.max(54,18+maxDigits*7));const axisBase=Math.min(160,Math.max(94,23+axisDigits*8));tab.style.fontSize=(Math.max(7,Math.min(22,12*scale)))+'px';tab.style.setProperty('--cellw',(cellBase*scale)+'px');tab.style.setProperty('--axisw',(axisBase*scale)+'px');tab.style.setProperty('--cellh',(25*scale)+'px');tab.style.width=((t.c*cellBase+axisBase)*scale+1*(t.c+1))+'px';let vals=Array.from({length:t.r*t.c},(_,i)=>value(t,mode==='reference'?stock:bin,i)).filter(Number.isFinite),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):0;let head=tab.insertRow();for(let c=-1;c<t.c;c++){let q=document.createElement('th');q.textContent=c<0?'#':axisVal(t,0,c,mode==='reference'?stock:bin);head.append(q)}for(let r=0;r<t.r;r++){let row=tab.insertRow();row.insertCell().textContent=axisVal(t,1,r,mode==='reference'?stock:bin);for(let c=0;c<t.c;c++){let i=r*t.c+c,cell=row.insertCell(),a=currentValue(t,i),b=value(t,stock,i),d=b===null||b===0?null:(a-b)/Math.abs(b)*100;let x=mode==='reference'?b:a,ratio=hi===lo ? .5 : Math.max(0,Math.min(1,(x-lo)/(hi-lo)));cell.textContent=mode==='delta'?fmt(d)+(d===null?'':'%'):fmt(x);if(mode!=='delta'&&Number.isFinite(x))cell.style.backgroundColor='hsl('+Math.round(225-205*ratio)+' 72% '+(ratio>.65?30:26)+'%)';if(mode==='delta'&&b!==null&&a!==b)cell.classList.add(a>b?'up':'down');if(edits.has(editKey(t,i))&&mode!=='reference')cell.classList.add('draftEdit');if(chosen.has(i))cell.classList.add('selected');cell.dataset.i=i}}g.append(tab);g.scrollLeft=sx;g.scrollTop=sy}
 function options(){let select=$('tables');select.replaceChildren();let groups=new Map();tables.forEach((t,i)=>{if(!groups.has(t.cat)){let g=document.createElement('optgroup');g.label=t.cat;groups.set(t.cat,g);select.append(g)}let o=document.createElement('option');o.textContent=t.name;o.value=i;groups.get(t.cat).append(o)});chosen.clear();render();msg(tr('อ่านตารางที่รองรับได้ ','Supported tables loaded: ')+tables.length+tr(' • เทียบตามตำแหน่งช่อง ไม่ใช่การเทียบแกนที่เปลี่ยนแล้ว',' • Comparison by cell index, not resampled axes'))}
 for(let id of ['bin','stock','xdf'])$(id).onchange=async()=>{let f=$(id).files[0];if(!f)return;if(id!=='stock'){activeModel=null;resetDraft();updateVehicleIdentity(null)}try{if(f.size>16*1024*1024)throw Error(tr('ไฟล์ใหญ่เกิน 16 MB','File exceeds 16 MB'));if(id==='xdf'){tables=parse(await f.text());options()}else{let b=await f.arrayBuffer();if(id==='bin'){bin=b;flashLoaded=null;}else stock=b;chosen.clear();render();msg(f.name+' • '+f.size+' B'+(stock&&bin&&stock.byteLength!==bin.byteLength?' • '+tr('ขนาด BIN ไม่ตรงกัน','BIN size mismatch'):''))}}catch(e){if(id==='xdf'){tables=[];options()}else{if(id==='bin')bin=null;else stock=null;render()}msg(e.message)}if(bin&&tables.length){$('filePanel').open=false;if(pickModel&&!(pickModel.pairs||[]).length&&tables.some(t=>t.a+t.r*t.c*t.bits/8<=bin.byteLength)){activeModel=pickModel;updateVehicleIdentity(pickModel,'local');pairIdentity=null;$('cloudModal').classList.add('hidden');$('offline').textContent=tr('เปิดไฟล์จากเครื่อง • ร่างเท่านั้น','Local files • Draft only')}}};
 $('tables').onchange=()=>{chosen.clear();render();if(focusGrid)fit29()};for(let k of ['current','reference','delta'])$(k).onclick=()=>{mode=k;render()};$('clear').onclick=()=>{chosen.clear();render()};$('preview').textContent=tr('ใช้ค่าร่าง %','Apply draft %');$('saveDraft').textContent=tr('บันทึกร่าง','Save draft');$('undoDraft').textContent=tr('ย้อนกลับ','Undo');$('saveDraft').onclick=saveDraft;$('undoDraft').onclick=()=>{let batch=history.pop();if(batch){for(const [key,old] of batch){if(old)edits.set(key,old);else edits.delete(key)}render()}};$('preview').onclick=()=>changeDraft(Number($('pct').value));let gestureMode='select';function setGesture(v){gestureMode=v;pan=v!=='select';for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).classList.toggle('active',v===k);$('grid').classList.toggle('zooming',v==='zoom');$('grid').classList.toggle('selecting',v==='select')}

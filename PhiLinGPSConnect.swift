@@ -1693,7 +1693,6 @@ private struct SeatSerialMonitor: View {
     }
 }
 
-private 
 /* Store this device's Seat OTA password only after authenticating with the Seat.
    Do not ship the OTA secret in the app, and never disable Seat HTTP auth. */
 private enum SeatOTACredential {
@@ -1728,7 +1727,7 @@ private enum SeatOTACredential {
     static func clear(){SecItemDelete(query as CFDictionary)}
 }
 
-final class SeatNativeOTA:NSObject,ObservableObject,URLSessionTaskDelegate {
+private final class SeatNativeOTA:NSObject,ObservableObject,URLSessionTaskDelegate {
     @Published var busy=false
     @Published var progress:Double=0
     @Published var name=""

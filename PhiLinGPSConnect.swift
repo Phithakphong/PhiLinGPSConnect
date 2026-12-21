@@ -604,7 +604,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if a[6]<=125{x["map_kpa"]=Double(a[6])};x["coolant_c"]=Double(a[7])-40;x["lat_c"]=Double(a[8])-40
         if a[9]>=60 && a[9]<=180{x["charging_v"]=Double(a[9])/10}
         if rpm>0{x["inj_ms"]=inj/250;if a[1]&2 != 0{x["trim"]=(Double(a[15])/128-1)*100;if a[14]<=51{x["o2_v"]=Double(a[14])*2.5/128}}}
-        if a[1]&4 != 0 && rpm>0 && inj>0 && a[14]<=51{x["afr"]=20-Double(a[14])*0.17857}
+        // No verified wideband AFR in this 20-byte K-Line snapshot. Preserve O2 voltage only.
         values=x;state="live";if newSample { sampleAFR(x); appendRun(x) }
     }
     func label(_ thai:Bool)->String { switch state { case "sim":return thai ? "SIM • รถจำลอง":"SIM • Simulated vehicle";case "scan":return thai ? "เลือกกล่องใต้เบาะ":"Select seat module";case "connecting":return thai ? "กำลังเชื่อมต่อ":"Connecting";case "live":return thai ? "BLE • ECU เชื่อมต่อ":"BLE • ECU live";case "gauge":return gaugeNetwork() ? (thai ? "เกจเป็นหลัก • ผ่าน Wi-Fi":"Gauge priority • Via Wi-Fi") : (thai ? "เกจเป็นหลัก • เชื่อม Wi-Fi PhiLin":"Gauge priority • Join PhiLin Wi-Fi");case "priority":return thai ? "อุปกรณ์อื่นได้รับสิทธิ์ • รอเชื่อมต่อ":"Another device has priority • Waiting";case "waiting":return thai ? "BLE • รอข้อมูล ECU":"BLE • Waiting ECU";case "unsupported":return thai ? "ต้องอัปเดตกล่อง V2.0":"Seat V2.0 required";case "bluetooth":return thai ? "เปิด Bluetooth และอนุญาตสิทธิ์":"Enable Bluetooth and permission";default:return thai ? "ยังไม่เชื่อมต่อ":"Disconnected"} }
@@ -1282,29 +1282,180 @@ struct GaugeWeb: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 }
 
+private struct PhiLinDashMetric {
+    let key:String
+    let th:String
+    let en:String
+    func title(_ thai:Bool)->String { thai ? th : en }
+    static let all:[PhiLinDashMetric] = [
+        .init(key:"rpm",th:"RPM",en:"RPM"),
+        .init(key:"speed_kmh",th:"ความเร็ว",en:"SPEED"),
+        .init(key:"coolant_c",th:"น้ำหล่อเย็น °C",en:"COOLANT °C"),
+        .init(key:"charging_v",th:"โวลต์",en:"VOLT"),
+        .init(key:"tps_pct",th:"TPS %",en:"TPS %"),
+        .init(key:"afr",th:"AFR",en:"AFR"),
+        .init(key:"o2_v",th:"O2 V",en:"O2 V"),
+        .init(key:"inj_ms",th:"INJ ms",en:"INJ ms"),
+        .init(key:"ign",th:"IGN",en:"IGN"),
+        .init(key:"isc",th:"ISC",en:"ISC"),
+        .init(key:"trim",th:"TRIM",en:"TRIM"),
+        .init(key:"map_kpa",th:"MAP kPa",en:"MAP kPa"),
+        .init(key:"bar_pct",th:"BAR %",en:"BAR %"),
+        .init(key:"fault_codes",th:"รหัสผิดปกติ",en:"FAULTS"),
+        .init(key:"peak_rpm",th:"PEAK RPM",en:"PEAK RPM"),
+        .init(key:"engage_rpm",th:"ENGAGE",en:"ENGAGE"),
+        .init(key:"bv",th:"BAT V",en:"BAT V"),
+        .init(key:"lat_c",th:"อุณหภูมิไอดี",en:"INTAKE °C"),
+        .init(key:"elapsed",th:"เวลา s",en:"TIME s"),
+        .init(key:"trip_km",th:"ระยะทาง km",en:"TRIP km"),
+        .init(key:"fuel_pct",th:"น้ำมัน %",en:"FUEL %")
+    ]
+}
+private struct PhiLinDashSlot:Identifiable { let id:Int }
+
 struct NativeDash: View {
- let index:Int; let data:[String:Double]; let thai:Bool
- var body: some View { Canvas { ctx,size in
- let w=size.width/480, h=size.height/260
- var c=ctx; c.scaleBy(x:w,y:h)
- c.fill(Path(CGRect(x:0,y:0,width:480,height:260)),with:.color(Color(red:0.025,green:0.045,blue:0.075)))
- let colors:[Color]=[.cyan,.green,.yellow,.orange,.red,.purple]
- func txt(_ s:String,_ x:Double,_ y:Double,_ n:CGFloat,_ color:Color = .white) { c.draw(Text(s).font(.system(size:n,weight:.bold,design:.rounded)).foregroundColor(color),at:CGPoint(x:x,y:y)) }
- func val(_ k:String)->String { guard let v=data[k],v.isFinite else{return "--"}; return String(format: ["afr","charging_v","ign","trim","inj_ms","o2_v"].contains(k) ? "%.1f":"%.0f",v) }
- func tile(_ k:String,_ label:String,_ x:Double,_ y:Double,_ width:Double,_ height:Double,_ i:Int) { let r=CGRect(x:x,y:y,width:width,height:height); c.stroke(Path(roundedRect:r,cornerRadius:6),with:.color(colors[i%6].opacity(0.7)),lineWidth:1); txt(label,x+width/2,y+height*0.23,10,colors[i%6]);txt(val(k),x+width/2,y+height*0.65,20) }
- txt(["CLASSIC SPORT","SPORT DIGITAL","TRACK PERFORMANCE","ENGINE MONITOR","TRACK DAY"][index],240,13,12,.cyan)
- txt(data["valid"] == 1 ? (data["simulated"] == 1 ? "SIM" : (data["test"] == 1 ? "TEST":"LIVE")) : "WAIT ECU",425,13,10,data["valid"] == 1 ? .green:.orange)
- let keys=["rpm","coolant_c","charging_v","tps_pct","isc","trim","inj_ms","o2_v","ign"]
- let labels=["RPM",thai ? "น้ำหล่อเย็น":"COOLANT","VOLT","TPS", "ISC","TRIM","INJ*","O2*","IGN"]
- if index == 3 { for i in 0..<9 { tile(keys[i],labels[i],Double(i%3)*156+7,Double(i/3)*72+30,150,65,i) } }
- else if index < 2 {
- let cx:Double=index == 0 ? 240:155; let cy=125.0; let rpm=data["rpm"] ?? 0
- for i in 0..<41 { let a=Double(i)/40*Double.pi*1.5+Double.pi*0.75; var p=Path();p.move(to:CGPoint(x:cx+cos(a)*88,y:cy+sin(a)*88));p.addLine(to:CGPoint(x:cx+cos(a)*73,y:cy+sin(a)*73));c.stroke(p,with:.color(colors[min(4,i/9)].opacity(Double(i)*250 <= rpm ? 1:0.4)),lineWidth:4) }
- txt(val("speed_kmh"),cx,cy,44);txt("KM/H",cx,cy+30,12,.cyan);txt(val("rpm")+" RPM",cx,cy+49,14,.green)
- if index == 0 { for i in 0..<3 {tile(keys[i+1],labels[i+1],7,Double(i)*69+30,110,62,i);tile(keys[i+4],labels[i+4],363,Double(i)*69+30,110,62,i+3)} } else {for i in 0..<3 {tile(keys[i+1],labels[i+1],275,Double(i)*69+30,195,62,i)}}
- } else { for i in 0..<40 {c.fill(Path(roundedRect:CGRect(x:10+Double(i)*11.5,y:35,width:9,height:22),cornerRadius:2),with:.color(colors[min(4,i/9)].opacity(Double(i)*250 <= (data["rpm"] ?? 0) ? 1:0.35)))};txt(val("rpm"),120,105,45);txt("RPM",120,137,13,.orange);txt(val("speed_kmh"),355,105,45);txt("KM/H",355,137,13,.cyan);for i in 0..<3 {tile(index == 4 && i == 0 ? "elapsed":keys[i+1],index == 4 && i == 0 ? "TIME (s)":labels[i+1],Double(i)*156+7,160,150,75,i)} }
- txt("PhiLinapp",240,251,10,.cyan)
- } }
+    let index:Int
+    let data:[String:Double]
+    let thai:Bool
+    @State private var selectedKeys:[String]=[]
+    @State private var choosing:PhiLinDashSlot?
+    private var storageKey:String { "philin_dashboard_slots_v1_\(index)" }
+    private var defaults:[String] {
+        let all=["rpm","coolant_c","charging_v","tps_pct","isc","trim","inj_ms","o2_v","ign"]
+        if index == 3 {return all}
+        if index == 0 {return ["coolant_c","charging_v","tps_pct","isc","trim","inj_ms"]}
+        if index == 4 {return ["elapsed","charging_v","tps_pct"]}
+        return ["coolant_c","charging_v","tps_pct"]
+    }
+    private var count:Int {defaults.count}
+    private func key(_ slot:Int)->String {
+        let k=selectedKeys.indices.contains(slot) ? selectedKeys[slot] : defaults[slot]
+        return PhiLinDashMetric.all.contains(where:{$0.key==k}) ? k : defaults[slot]
+    }
+    private func choose(_ newKey:String,slot:Int) {
+        guard slot >= 0 && slot < count else {return}
+        var next=selectedKeys.count==count ? selectedKeys : defaults
+        next[slot]=newKey
+        selectedKeys=next
+        UserDefaults.standard.set(next,forKey:storageKey)
+        choosing=nil
+    }
+    private func tileRect(_ slot:Int)->CGRect {
+        if index == 3 {return CGRect(x:7+(slot%3)*156,y:30+(slot/3)*72,width:150,height:65)}
+        if index == 0 {
+            let side=slot<3, row=side ? slot : slot-3
+            return CGRect(x:side ? 7:363,y:30+row*69,width:110,height:62)
+        }
+        if index == 1 {return CGRect(x:275,y:30+slot*69,width:195,height:62)}
+        return CGRect(x:7+slot*156,y:160,width:150,height:75)
+    }
+    var body:some View {
+        ZStack {
+            Canvas { context,size in
+                var c=context
+                c.scaleBy(x:size.width/480,y:size.height/260)
+                c.fill(Path(CGRect(x:0,y:0,width:480,height:260)),with:.color(Color(red:0.025,green:0.045,blue:0.075)))
+                let colors:[Color]=[.cyan,.green,.yellow,.orange,.red,.purple]
+                func txt(_ s:String,_ x:Double,_ y:Double,_ n:CGFloat,_ color:Color = .white) {
+                    c.draw(Text(s).font(.system(size:n,weight:.bold,design:.rounded)).foregroundColor(color),at:CGPoint(x:x,y:y))
+                }
+                func val(_ k:String)->String {
+                    guard data["valid"] == 1 else {return "--"}
+                    // Raw narrowband O2 is not a validated AFR source.
+                    if k=="afr" && data["raw_calibration"] == 1 {return "--"}
+                    if k=="afr" && data["afr_verified"] != 1 && data["raw_calibration"] == 1 {return "--"}
+                    guard let v=data[k],v.isFinite else {return "--"}
+                    if k=="afr" && (v<=0 || v>30) {return "--"}
+                    let digits = ["o2_v"].contains(k) ? 3 : (["afr","charging_v","ign","trim","inj_ms","elapsed","bv","trip_km"].contains(k) ? 1 : 0)
+                    return String(format:"%.*f",digits,v)
+                }
+                func tile(_ slot:Int,_ x:Double,_ y:Double,_ width:Double,_ height:Double) {
+                    let r=CGRect(x:x,y:y,width:width,height:height)
+                    let metric=key(slot)
+                    let caption=PhiLinDashMetric.all.first(where:{$0.key==metric})?.title(thai) ?? metric
+                    c.stroke(Path(roundedRect:r,cornerRadius:7),with:.color(colors[slot%6].opacity(0.70)),lineWidth:1)
+                    txt(caption,x+width/2,y+height*0.23,9,colors[slot%6])
+                    txt(val(metric),x+width/2,y+height*0.65,19)
+                    if metric=="afr" && val(metric)=="--" {
+                        txt(thai ? "ยังไม่ยืนยัน":"UNVERIFIED",x+width/2,y+height*0.89,7,.orange)
+                    }
+                }
+                let titles=["CLASSIC SPORT","SPORT DIGITAL","TRACK PERFORMANCE","ENGINE MONITOR","TRACK DAY"]
+                txt(titles[max(0,min(index,titles.count-1))],240,13,12,.cyan)
+                let valid=data["valid"] == 1
+                txt(valid ? (data["simulated"] == 1 ? "SIM":(data["test"] == 1 ? "TEST":"LIVE")) : "WAIT ECU",425,13,10,valid ? .green:.orange)
+                if index == 3 {
+                    for slot in 0..<9 {tile(slot,Double(slot%3)*156+7,Double(slot/3)*72+30,150,65)}
+                } else if index < 2 {
+                    let cx:Double=index==0 ? 240:155,cy=125.0,rpm=valid ? (data["rpm"] ?? 0) : 0
+                    for i in 0..<41 {
+                        let angle=Double(i)/40*Double.pi*1.5+Double.pi*0.75
+                        var p=Path()
+                        p.move(to:CGPoint(x:cx+cos(angle)*88,y:cy+sin(angle)*88))
+                        p.addLine(to:CGPoint(x:cx+cos(angle)*73,y:cy+sin(angle)*73))
+                        c.stroke(p,with:.color(colors[min(4,i/9)].opacity(Double(i)*250 <= rpm ? 1:0.4)),lineWidth:4)
+                    }
+                    txt(val("speed_kmh"),cx,cy,44)
+                    txt("KM/H",cx,cy+30,12,.cyan)
+                    txt(val("rpm")+" RPM",cx,cy+49,14,.green)
+                    for slot in 0..<count {let r=tileRect(slot);tile(slot,Double(r.minX),Double(r.minY),Double(r.width),Double(r.height))}
+                } else {
+                    for i in 0..<40 {
+                        c.fill(Path(roundedRect:CGRect(x:10+Double(i)*11.5,y:35,width:9,height:22),cornerRadius:2),
+                           with:.color(colors[min(4,i/9)].opacity(Double(i)*250 <= (valid ? (data["rpm"] ?? 0):0) ? 1:0.35)))
+                    }
+                    txt(val("rpm"),120,105,45)
+                    txt("RPM",120,137,13,.orange)
+                    txt(val("speed_kmh"),355,105,45)
+                    txt("KM/H",355,137,13,.cyan)
+                    for slot in 0..<count {let r=tileRect(slot);tile(slot,Double(r.minX),Double(r.minY),Double(r.width),Double(r.height))}
+                }
+                txt("PhiLinapp",240,251,10,.cyan)
+            }
+            GeometryReader { geo in
+                ForEach(0..<count,id:\.self) { slot in
+                    let r=tileRect(slot)
+                    Button {choosing=PhiLinDashSlot(id:slot)} label: {
+                        Color.clear.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width:r.width*geo.size.width/480,height:r.height*geo.size.height/260)
+                    .position(x:r.midX*geo.size.width/480,y:r.midY*geo.size.height/260)
+                    .accessibilityLabel(thai ? "เลือกข้อมูลช่อง \(slot+1)" : "Choose metric for tile \(slot+1)")
+                }
+            }
+        }
+        .onAppear {
+            let saved=UserDefaults.standard.stringArray(forKey:storageKey) ?? []
+            selectedKeys=saved.count==count ? saved : defaults
+        }
+        .sheet(item:$choosing) { slot in
+            NavigationStack {
+                List {
+                    Section(thai ? "เลือกข้อมูลช่อง \(slot.id+1)" : "Select tile \(slot.id+1) metric") {
+                        ForEach(PhiLinDashMetric.all,id:\.key) { m in
+                            Button {choose(m.key,slot:slot.id)} label: {
+                                HStack {
+                                    Text(m.title(thai))
+                                    Spacer()
+                                    if key(slot.id)==m.key {Image(systemName:"checkmark").foregroundColor(.green)}
+                                }
+                            }
+                        }
+                    }
+                    Section {
+                        Text(thai ? "AFR จะแสดง -- จนกว่าจะมีข้อมูล AFR ที่ตรวจสอบแล้ว ส่วน O2 แสดงแรงดันเซ็นเซอร์ ไม่ใช่ค่า AFR จริง" : "AFR stays -- until verified data exists. O2 voltage is not a measured AFR.")
+                            .font(.footnote)
+                    }
+                }
+                .navigationTitle(thai ? "ตั้งค่าช่องแสดงผล" : "Configure gauge tiles")
+                .toolbar {ToolbarItem(placement:.navigationBarTrailing) {
+                    Button(thai ? "ปิด":"Close") {choosing=nil}
+                }}
+            }
+            .presentationDetents([.medium,.large])
+        }
+    }
 }
 
 // PhiLin offline catalog. Selection is for inspection only; no ECU write path.

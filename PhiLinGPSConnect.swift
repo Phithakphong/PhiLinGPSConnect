@@ -1693,7 +1693,42 @@ private struct SeatSerialMonitor: View {
     }
 }
 
-private final class SeatNativeOTA:NSObject,ObservableObject,URLSessionTaskDelegate {
+private 
+/* Store this device's Seat OTA password only after authenticating with the Seat.
+   Do not ship the OTA secret in the app, and never disable Seat HTTP auth. */
+private enum SeatOTACredential {
+    private static let query:[String:Any]=[
+        kSecClass as String:kSecClassGenericPassword,
+        kSecAttrService as String:"PhiLin.Seat.OTA",
+        kSecAttrAccount as String:"admin"
+    ]
+    static func load()->String? {
+        var q=query
+        q[kSecReturnData as String]=true
+        q[kSecMatchLimit as String]=kSecMatchLimitOne
+        var item:CFTypeRef?
+        guard SecItemCopyMatching(q as CFDictionary,&item)==errSecSuccess,
+              let data=item as? Data else{return nil}
+        let str=String(data:data,encoding:.utf8)
+        return str?.isEmpty==false ? str : nil
+    }
+    @discardableResult static func save(_ password:String)->Bool {
+        guard !password.isEmpty else{return false}
+        let data=Data(password.utf8)
+        let attrs:[String:Any]=[
+            kSecValueData as String:data,
+            kSecAttrAccessible as String:kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        let status=SecItemUpdate(query as CFDictionary,attrs as CFDictionary)
+        if status==errSecItemNotFound {
+            return SecItemAdd(query.merging(attrs){_,v in v} as CFDictionary,nil)==errSecSuccess
+        }
+        return status==errSecSuccess
+    }
+    static func clear(){SecItemDelete(query as CFDictionary)}
+}
+
+final class SeatNativeOTA:NSObject,ObservableObject,URLSessionTaskDelegate {
     @Published var busy=false
     @Published var progress:Double=0
     @Published var name=""
@@ -1702,6 +1737,7 @@ private final class SeatNativeOTA:NSObject,ObservableObject,URLSessionTaskDelega
     @Published var state="idle"
     @Published var httpCode=0
     @Published var reply=""
+    @Published var needsPassword=false
     private var image:Data?
     private var session:URLSession?
     static let maxBytes=1966080
@@ -1750,8 +1786,16 @@ private final class SeatNativeOTA:NSObject,ObservableObject,URLSessionTaskDelega
         session.dataTask(with:req){[weak self] data,response,error in
             guard let self=self else{return}
             guard error==nil,let result=response as? HTTPURLResponse else{self.finish("network",0,"");return}
-            guard result.statusCode==200 else{self.finish("preflightHTTP",result.statusCode,"");return}
+            guard result.statusCode==200 else{
+                if result.statusCode==401 || result.statusCode==403 {
+                    SeatOTACredential.clear()
+                    DispatchQueue.main.async{self.needsPassword=true}
+                }
+                self.finish("preflightHTTP",result.statusCode,"");return
+            }
             guard let data=data,data.count<=65536,let page=String(data:data,encoding:.utf8),page.contains("PhiLin Seat OTA"),page.contains("ADV_SEAT V") else{self.finish("wrongTarget",result.statusCode,"");return}
+            // The password is proven only after a successful authenticated preflight.
+            SeatOTACredential.save(password)
             let boundary="PhiLin-"+UUID().uuidString
             let prefix=Data(("--"+boundary+"\r\nContent-Disposition: form-data; name=\"firmware\"; filename=\"seat.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n").utf8)
             let suffix=Data(("\r\n--"+boundary+"--\r\n").utf8)
@@ -1781,6 +1825,7 @@ private struct SeatNativeOTAPanel:View {
     @State private var choose=false
     @State private var confirm=false
     @State private var password=""
+    @State private var hasSavedPassword=SeatOTACredential.load() != nil
     func tr(_ th:String,_ en:String)->String{thai ? th:en}
     func msg()->String{
         switch ota.state {
@@ -1803,14 +1848,40 @@ private struct SeatNativeOTAPanel:View {
             Text(tr("เชื่อม Wi-Fi PhiLin-SEAT-UPDATE ก่อน • แสดงรหัส HTTP เมื่อเกิดข้อผิดพลาด","Join PhiLin-SEAT-UPDATE Wi-Fi first • Shows HTTP response on failure")).font(.caption)
             Button(tr("เลือกไฟล์เฟิร์มแวร์ .bin","Select firmware .bin")){choose=true}.disabled(ota.busy).buttonStyle(.bordered)
             if !ota.name.isEmpty {Text(ota.name+" • V"+String(ota.version/100)+"."+String(ota.version%100)).font(.caption);Text("SHA-256: "+ota.digest).font(.system(size:10,design:.monospaced)).textSelection(.enabled)}
-            SecureField(tr("รหัส OTA (admin)","OTA password (admin)"),text:$password).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled().disabled(ota.busy)
-            Button(tr("ส่งเฟิร์มแวร์","Upload firmware")){confirm=true}.buttonStyle(.borderedProminent).disabled(ota.busy || ota.version==0 || password.isEmpty || ota.state=="success" || ota.state=="uncertain")
+            if hasSavedPassword {
+                HStack(spacing:8) {
+                    Label(tr("จำรหัส OTA ไว้ในเครื่องแล้ว","OTA password saved on this device"),systemImage:"lock.shield.fill")
+                        .font(.caption).foregroundColor(.green)
+                    Spacer()
+                    Button(tr("เปลี่ยนรหัส","Change password")){
+                        SeatOTACredential.clear()
+                        password=""
+                        hasSavedPassword=false
+                    }.font(.caption).disabled(ota.busy)
+                }
+            } else {
+                SecureField(tr("ใส่รหัส OTA ครั้งแรก","Enter OTA password once"),text:$password)
+                    .textFieldStyle(.roundedBorder).textInputAutocapitalization(.never)
+                    .autocorrectionDisabled().disabled(ota.busy)
+                Text(tr("หลังยืนยันสำเร็จ แอปจะจำรหัสไว้อย่างปลอดภัย","After successful authentication, the app remembers this password securely"))
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+            Button(tr("ส่งเฟิร์มแวร์","Upload firmware")){confirm=true}
+                .buttonStyle(.borderedProminent)
+                .disabled(ota.busy || ota.version==0 || (!hasSavedPassword && password.isEmpty) || ota.state=="success" || ota.state=="uncertain")
             if ota.busy{ProgressView(value:ota.progress);Text(String(Int(ota.progress*100))+"%").font(.caption)}
             Text(msg()).font(.caption).foregroundColor(ota.state=="success" || ota.state=="ready" ? .green: .orange).textSelection(.enabled)
         }.padding(10).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
         .fileImporter(isPresented:$choose,allowedContentTypes:[.data]){r in switch r{case .success(let url):ota.select(url);case .failure:ota.fileError()}}
+        .onChange(of:ota.needsPassword){need in
+            if need {hasSavedPassword=false;password=""}
+        }
         .alert(tr("ยืนยันเฟิร์มแวร์ใต้เบาะ","Confirm seat firmware"),isPresented:$confirm){
-            Button(tr("อัปเดต","Update")){ota.start(password);password=""}
+            Button(tr("อัปเดต","Update")){
+                let entered=hasSavedPassword ? (SeatOTACredential.load() ?? "") : password
+                ota.start(entered)
+                password=""
+            }
             Button(tr("ยกเลิก","Cancel"),role:.cancel){}
         } message:{Text(tr("ดับเครื่อง เปิดไฟเลี้ยงคงที่ และอยู่ในหน้า OTA ใต้เบาะ • ห้ามตัดไฟขณะส่ง","Engine off, stable power, seat OTA mode • Do not cut power during upload"))}
     }

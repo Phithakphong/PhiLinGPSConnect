@@ -2534,7 +2534,7 @@ function matchECU(){
  if(models.length===1&&goodPairs(models[0]).length)selectModel(models[0]);
 }
 $('ecuMatchLabel').textContent=tr('รหัส ECU','ECU code');$('ecuMatchBtn').textContent=tr('จับคู่ไฟล์','Match files');
-$('ecuMatchInput').oninput=()=>{showECUMatch();drawModels()};
+$('ecuMatchInput').oninput=()=>{$('familyFilter').value='';$('modelSearch').value='';showECUMatch();drawModels()};
 $('ecuMatchInput').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();matchECU()}};
 $('ecuMatchBtn').onclick=matchECU;showECUMatch();
 

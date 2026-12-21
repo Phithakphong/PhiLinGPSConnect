@@ -1377,7 +1377,7 @@ struct NativeDash: View {
                     txt(caption,x+width/2,y+height*0.23,9,colors[slot%6])
                     txt(val(metric),x+width/2,y+height*0.65,19)
                     if metric=="afr" && val(metric)=="--" {
-                        txt(thai ? "ยังไม่ยืนยัน":"UNVERIFIED",x+width/2,y+height*0.89,7,.orange)
+                        txt(data["valid"] == 1 ? (thai ? "ไม่มี AFR ยืนยัน":"AFR UNVERIFIED") : (thai ? "รอ ECU":"WAIT ECU"),x+width/2,y+height*0.89,7,.orange)
                     }
                 }
                 let titles=["CLASSIC SPORT","SPORT DIGITAL","TRACK PERFORMANCE","ENGINE MONITOR","TRACK DAY"]
@@ -1423,6 +1423,30 @@ struct NativeDash: View {
                     .position(x:r.midX*geo.size.width/480,y:r.midY*geo.size.height/260)
                     .accessibilityLabel(thai ? "เลือกข้อมูลช่อง \(slot+1)" : "Choose metric for tile \(slot+1)")
                 }
+            }
+            VStack {
+                Spacer()
+                HStack {
+                    Menu {
+                        ForEach(0..<count,id:\.self) { slot in
+                            Button {
+                                choosing=PhiLinDashSlot(id:slot)
+                            } label: {
+                                let metric=PhiLinDashMetric.all.first(where:{$0.key==key(slot)})?.title(thai) ?? key(slot)
+                                Text((thai ? "ช่อง " : "Tile ")+"\\(slot+1) • "+metric)
+                            }
+                        }
+                    } label: {
+                        Label(thai ? "ตั้งค่าช่อง" : "Edit tiles",systemImage:"slider.horizontal.3")
+                            .font(.system(size:12,weight:.bold))
+                            .padding(.horizontal,12).padding(.vertical,8)
+                            .background(Color(red:0.10,green:0.15,blue:0.21))
+                            .overlay(RoundedRectangle(cornerRadius:10).stroke(Color.green.opacity(0.8)))
+                            .cornerRadius(10)
+                    }
+                    .accessibilityLabel(thai ? "ตั้งค่าช่องแสดงข้อมูล" : "Configure displayed metrics")
+                    Spacer()
+                }.padding(.horizontal,10).padding(.bottom,10)
             }
         }
         .onAppear {

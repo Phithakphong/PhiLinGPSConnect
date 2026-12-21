@@ -1433,7 +1433,7 @@ struct NativeDash: View {
                                 choosing=PhiLinDashSlot(id:slot)
                             } label: {
                                 let metric=PhiLinDashMetric.all.first(where:{$0.key==key(slot)})?.title(thai) ?? key(slot)
-                                Text((thai ? "ช่อง " : "Tile ")+"\\(slot+1) • "+metric)
+                                Text((thai ? "ช่อง " : "Tile ")+String(slot+1)+" • "+metric)
                             }
                         }
                     } label: {

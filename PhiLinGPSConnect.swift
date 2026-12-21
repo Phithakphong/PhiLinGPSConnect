@@ -1341,13 +1341,13 @@ struct NativeDash: View {
         choosing=nil
     }
     private func tileRect(_ slot:Int)->CGRect {
-        if index == 3 {return CGRect(x:7+(slot%3)*156,y:30+(slot/3)*72,width:150,height:65)}
+        if index == 3 {return CGRect(x:CGFloat(7+(slot%3)*156),y:CGFloat(30+(slot/3)*72),width:150,height:65)}
         if index == 0 {
             let side=slot<3, row=side ? slot : slot-3
-            return CGRect(x:side ? 7:363,y:30+row*69,width:110,height:62)
+            return CGRect(x:side ? 7:363,y:CGFloat(30+row*69),width:110,height:62)
         }
-        if index == 1 {return CGRect(x:275,y:30+slot*69,width:195,height:62)}
-        return CGRect(x:7+slot*156,y:160,width:150,height:75)
+        if index == 1 {return CGRect(x:275,y:CGFloat(30+slot*69),width:195,height:62)}
+        return CGRect(x:CGFloat(7+slot*156),y:160,width:150,height:75)
     }
     var body:some View {
         ZStack {

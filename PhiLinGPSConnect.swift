@@ -1876,6 +1876,11 @@ private struct SeatNativeOTAPanel:View {
         .onChange(of:ota.needsPassword){need in
             if need {hasSavedPassword=false;password=""}
         }
+        .onChange(of:ota.state){status in
+            if status=="uploading" || status=="success" {
+                hasSavedPassword=SeatOTACredential.load() != nil
+            }
+        }
         .alert(tr("ยืนยันเฟิร์มแวร์ใต้เบาะ","Confirm seat firmware"),isPresented:$confirm){
             Button(tr("อัปเดต","Update")){
                 let entered=hasSavedPassword ? (SeatOTACredential.load() ?? "") : password

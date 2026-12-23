@@ -697,7 +697,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     // from processing every tab inside one monolithic WindowGroup expression.
     @ViewBuilder private func homeMainSection() -> some View {
 VStack(alignment:.leading,spacing:8) {
-                                HStack { Label(seat.label(thai),systemImage:"antenna.radiowaves.left.and.right").foregroundColor(seat.state=="live" ? .green : accent);Spacer();Button(seat.simActive ? tr("ออก SIM","Exit SIM") : direct ? tr("ตัด BLE","Disconnect BLE") : tr("เชื่อมใต้เบาะ","Connect seat")){if direct {seat.stop();live=[:];direct=false}else{live=[:];direct=true;seat.scan()}} }
+                                HStack { Label(seat.label(thai),systemImage:"antenna.radiowaves.left.and.right").foregroundColor(seat.state=="live" ? .green : accent);Spacer();Button(seat.simActive ? tr("ออก SIM","Exit SIM") : direct ? tr("ตัด BLE","Disconnect BLE") : tr("เชื่อมใต้เบาะ","Connect seat")){if direct {seat.stop();live=[:];direct=false}else{live=[:];direct=true;seat.scan()}} }.padding(10).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
                                 ForEach(seat.devices,id:\.identifier) { device in Button { seat.choose(device) } label: { Text((device.name ?? "ADV_SEAT") + " • " + String(device.identifier.uuidString.suffix(6))) } }
                                 if direct && !seat.simActive {
                                     Text("Seat V"+seat.version).font(.caption)
@@ -709,7 +709,6 @@ VStack(alignment:.leading,spacing:8) {
                                 Button { page=17 } label: {Label(tr("โหมดรถจำลอง SIM","Vehicle simulator SIM"),systemImage:"speedometer")}.buttonStyle(.borderedProminent).tint(.orange)
                                 if seat.runActive { Text(tr("กำลังบันทึก \(seat.runCount) ตัวอย่าง","Recording \(seat.runCount) samples")).foregroundColor(.red) }
                                 HStack { Button { page = 13 } label: { Label(tr("อัปเดตกล่องใต้เบาะ","Seat firmware update"),systemImage:"arrow.down.circle") }.disabled(seat.simActive); Button { page = 14 } label: { Label(tr("บันทึกในโทรศัพท์","Phone recordings"),systemImage:"folder") } }
-                            }.padding(10).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
                             Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }

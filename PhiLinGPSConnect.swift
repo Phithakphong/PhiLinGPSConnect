@@ -407,7 +407,31 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var version = "--"
     @Published var samples: [Double] = []
     @Published var afrProfile: AFRProfile?
-    func setAFRProfile(_ p: AFRProfile) { if simActive && p.id != afrProfile?.id {return}; if afrProfile?.id != p.id { afrProfile=p;clearAFR() } }
+    func setAFRProfile(_ p: AFRProfile) {
+        if simActive && p.id != afrProfile?.id {return}
+        if afrProfile?.id != p.id { afrProfile=p;clearAFR() }
+        if !simActive && profileBeforeSim == nil {UserDefaults.standard.set(p.id,forKey:"PhiLinPreferredAFRPair")}
+    }
+    // Restore a known profile, never claim it is the ID decoded from the motorcycle.
+    func ensureCatalogAFRProfile() {
+        guard !simActive, afrProfile == nil else {return}
+        guard let url=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json"),
+              let data=try? Data(contentsOf:url),
+              let models=try? JSONDecoder().decode([ECUModelInfo].self,from:data) else {return}
+        let preferred=UserDefaults.standard.string(forKey:"PhiLinPreferredAFRPair") ?? ""
+        let all=models.flatMap{$0.afrProfiles ?? []}
+        if let exact=all.first(where:{$0.id==preferred}) {setAFRProfile(exact);return}
+        // The only configured vehicle default is ADV160; this is an offline draft,
+        // not an ECU-ID read and is never used to authorize ECU writes.
+        if let base=models.first(where:{$0.id=="K0WM-TA1" && $0.ecuCode=="30400-K0WM-TA1"}),
+           let fuel=base.afrProfiles?.first(where:{$0.mapName.contains("Fuel 1")}) {
+            setAFRProfile(fuel)
+        }
+    }
+    var offlineVehicleIdentity: String {
+        if let p=afrProfile {return p.name+" • "+p.ecuCode}
+        return "Honda ADV160 • 30400-K0WM-TA1"
+    }
     @Published var afrSamples: [Double?] = []
     @Published var afrCells: [Int: AFRCell] = [:]
     @Published var phaseCells: [Int: [Int: AFRCell]] = [:]
@@ -637,7 +661,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             .cornerRadius(12)
     }
     func menuCard(_ target: Int, _ name: String, _ detail: String, _ symbol: String, _ color: Color) -> some View {
-        Button { if !seat.simActive || ![13,15,16].contains(target) {page = target} } label: {
+        Button { if !seat.simActive || ![13,15,16].contains(target) {if target==8 || target==11 {seat.ensureCatalogAFRProfile()}; page = target} } label: {
             HStack(spacing: 8) {
                 Image(systemName: symbol).font(.title2).foregroundColor(accent).frame(width:32,height:38).background(accent.opacity(0.16)).cornerRadius(12)
                 VStack(alignment:.leading,spacing:5) { Text(name).font(.subheadline).foregroundColor(.white); if !detail.isEmpty { Text(detail).font(.caption).foregroundColor(.secondary) } }
@@ -702,7 +726,13 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                             VStack(alignment:.leading,spacing:8) {
                                 HStack { Label(seat.label(thai),systemImage:"antenna.radiowaves.left.and.right").foregroundColor(seat.state=="live" ? .green : accent);Spacer();Button(seat.simActive ? tr("ออก SIM","Exit SIM") : direct ? tr("ตัด BLE","Disconnect BLE") : tr("เชื่อมใต้เบาะ","Connect seat")){if direct {seat.stop();live=[:];direct=false}else{live=[:];direct=true;seat.scan()}} }
                                 ForEach(seat.devices,id:\.identifier) { device in Button { seat.choose(device) } label: { Text((device.name ?? "ADV_SEAT") + " • " + String(device.identifier.uuidString.suffix(6))) } }
-                                if direct && !seat.simActive { Text("Seat V"+seat.version).font(.caption) }
+                                if direct && !seat.simActive {
+                                    Text("Seat V"+seat.version).font(.caption)
+                                    Text(tr("ECU ID จากรถ: ยังไม่ได้รับรหัสที่ตรวจสอบได้","Live ECU ID: no validated identification received"))
+                                        .font(.caption2).foregroundColor(.orange)
+                                    Text(tr("โปรไฟล์ในคลัง (ไม่ยืนยันกับรถ): ","Offline catalog profile (unverified): ")+seat.offlineVehicleIdentity)
+                                        .font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                                }
                                 Button { page=17 } label: {Label(tr("โหมดรถจำลอง SIM","Vehicle simulator SIM"),systemImage:"speedometer")}.buttonStyle(.borderedProminent).tint(.orange)
                                 if seat.runActive { Text(tr("กำลังบันทึก \(seat.runCount) ตัวอย่าง","Recording \(seat.runCount) samples")).foregroundColor(.red) }
                                 HStack { Button { page = 13 } label: { Label(tr("อัปเดตกล่องใต้เบาะ","Seat firmware update"),systemImage:"arrow.down.circle") }.disabled(seat.simActive); Button { page = 14 } label: { Label(tr("บันทึกในโทรศัพท์","Phone recordings"),systemImage:"folder") } }
@@ -711,7 +741,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
                             Text(tr("จูนและไฟล์","Tuning and files")).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("สตูดิโอจูน","Tune Studio"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); }
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("จูนเรียลไทม์","Real-time Tune"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(16, tr("Serial Monitor ใต้เบาะ","Seat Serial Monitor"), "", "terminal", .green); menuCard(15, tr("ศูนย์อัปเดต","Update Center"), "", "arrow.up.circle", accent) }
                         } else {
@@ -2168,7 +2198,7 @@ private struct AFRLabView: View {
                 HStack {
                     Button(action:onHome){Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left")}
                     Spacer()
-                    Text(seat.simActive ? "SIM • AFR*" : "AFR*").foregroundColor(.orange)
+                    Text(seat.simActive ? "SIM • AFR*" : "AFR* • "+tr("ตามตารางน้ำมัน","Fuel map axes")).foregroundColor(.orange)
                     Text(seat.label(thai)).foregroundColor(.secondary).lineLimit(1)
                     Spacer()
                     Button(tr("รายละเอียด","Details")){advanced=true}
@@ -2177,7 +2207,7 @@ private struct AFRLabView: View {
             if let p=seat.afrProfile {
                 compactControls(p)
                 table(p)
-                HStack(spacing:8){Text(tr("AFR ประมาณ • ยืนยัน Wideband","Estimated AFR • verify wideband")).foregroundColor(.orange);Spacer();Text(tr("ส้ม ↑","Orange ↑")).foregroundColor(.orange);Text(tr("ฟ้า ↓","Cyan ↓")).foregroundColor(.cyan);Text(tr("เขียว ≈","Green ≈")).foregroundColor(.green);Text(tr("เทา —","Gray —")).foregroundColor(.gray)}.font(.caption2).lineLimit(1)
+                HStack(spacing:8){Text(tr("ช่องว่างรอ AFR • ใช้แกนน้ำมัน RPM/TPS • ยืนยัน Wideband","Empty cells await AFR • shared fuel RPM/TPS axes • verify wideband")).foregroundColor(.orange);Spacer();Text(tr("ส้ม ↑","Orange ↑")).foregroundColor(.orange);Text(tr("ฟ้า ↓","Cyan ↓")).foregroundColor(.cyan);Text(tr("เขียว ≈","Green ≈")).foregroundColor(.green);Text(tr("เทา —","Gray —")).foregroundColor(.gray)}.font(.caption2).lineLimit(1)
                 if !reportStatus.isEmpty {Text(reportStatus).font(.caption2).lineLimit(1)}
             } else {
                 Text(tr("รอรหัส ECU หรือค้นหารถ","Waiting for ECU ID or choose vehicle")).foregroundColor(.yellow)
@@ -2197,7 +2227,7 @@ private struct AFRLabView: View {
             Button(tr("ล้างตารางและเริ่มชุดทดสอบใหม่","Reset table and start new test")){reset=true}.buttonStyle(.bordered)
 
         }.padding()}}
-        .onAppear { if let u=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json"),let data=try? Data(contentsOf:u),let models=try? JSONDecoder().decode([ECUModelInfo].self,from:data) { profiles=models.flatMap{$0.afrProfiles ?? []} } }.tint(accent).alert(tr("เริ่มชุดใหม่? ไฟล์ CSV เดิมยังอยู่","Start new test? Existing CSV remains"),isPresented:$reset){Button(tr("เริ่มใหม่","Reset"),role:.destructive){seat.clearAFR();rangeKeys=[];selectedKey=nil;targetInput="";targetError=false};Button(tr("ยกเลิก","Cancel"),role:.cancel){}}
+        .onAppear { if let u=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json"),let data=try? Data(contentsOf:u),let models=try? JSONDecoder().decode([ECUModelInfo].self,from:data) { profiles=models.flatMap{$0.afrProfiles ?? []} };seat.ensureCatalogAFRProfile() }.tint(accent).alert(tr("เริ่มชุดใหม่? ไฟล์ CSV เดิมยังอยู่","Start new test? Existing CSV remains"),isPresented:$reset){Button(tr("เริ่มใหม่","Reset"),role:.destructive){seat.clearAFR();rangeKeys=[];selectedKey=nil;targetInput="";targetError=false};Button(tr("ยกเลิก","Cancel"),role:.cancel){}}
     }
 }
 

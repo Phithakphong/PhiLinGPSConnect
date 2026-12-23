@@ -44,7 +44,7 @@ jobs:
           print(f'Validated {len(models)} ECU models, {len(complete)} complete models, {len(seen)} offline files')
           PY
           node --check /tmp/philin-tune-studio.js
-          node -e 'const fs=require("fs");const js=fs.readFileSync("/tmp/philin-tune-studio.js","utf8");for(const m of ["async function autoOpenRealTime", "await openOffline(adv,fuel1)", "No automatic catalog pair"]){if(!js.includes(m))throw Error("Real-time offline auto-pair regression: "+m)}console.log("Real-time offline pair selection checks passed")'
+          node tests/ecu-identity.test.js /tmp/philin-tune-studio.js
           node -e 'const fs=require("fs");const s=fs.readFileSync("/tmp/philin-tune-studio.js","utf8");for(const x of ["function updateLiveTuneGate","liveTuneChecks","RAM-write protocol","write disabled"]){if(!s.includes(x))throw Error("Live Tune step-1 safety/readiness marker missing: "+x)};console.log("Live Tune step 1: read-only readiness verified")'
           node -e 'const fs=require("fs");const s=fs.readFileSync("/tmp/philin-tune-studio.js","utf8");if(s.includes("\u0027[value=\u0027+id+\u0027]\u0027"))throw Error("Unquoted option selector will crash the vehicle picker");for(const k of ["graphCanvas","modelPick","function setTuneLanguage"])if(!s.includes(k))throw Error("Required TUNE STUDIO component missing: "+k);console.log("Vehicle picker and graph selector regression checks passed")'
 

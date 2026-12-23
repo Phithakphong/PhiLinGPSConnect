@@ -353,7 +353,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private lazy var advReplay:[[[String:Double]]] = Bundle.main.url(forResource:"adv160_replay",withExtension:"json").flatMap{try? Data(contentsOf:$0)}.flatMap{try? JSONDecoder().decode([[[String:Double]]].self,from:$0)} ?? []
     private var profileBeforeSim:AFRProfile?
     private func autoADVProfile(){
-        if let u=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json"),let data=try? Data(contentsOf:u),let models=try? JSONDecoder().decode([ECUModelInfo].self,from:data),let p=models.first(where:{$0.id=="K0WM-TA1"})?.afrProfiles?.first(where:{$0.binSHA=="f1fa68aaa8320300594464cf8b8670eacb9145c0e7a1c8fa9086153f34e5a1d8" && $0.xdfSHA=="c0dad3491814a2296cfa7c4d451451aac489632a26dade33aa499a271e2c44b4"}) {setAFRProfile(p)}
+        if let u=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json"),let data=try? Data(contentsOf:u),let models=try? JSONDecoder().decode([ECUModelInfo].self,from:data),let p=models.first(where:{$0.id=="K0WM-TA1"})?.afrProfiles?.first(where:{$0.binSHA=="f1fa68aaa8320300594464cf8b8670eacb9145c0e7a1c8fa9086153f34e5a1d8" && $0.xdfSHA=="c0dad3491814a2296cfa7c4d451451aac489632a26dade33aa499a271e2c44b4"}) {afrProfile=p;clearAFR()}
     }
     private func replayADV(_ t:Double)->[String:Double]?{
         let session=simScenario-6
@@ -407,34 +407,309 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var devices: [CBPeripheral] = []
     @Published var version = "--"
     @Published var verifiedECMID = ""
+    // Read-only interoperability reference: exact 5-byte IDs, no prefix matching.
+    private static let ecmParts:[String:String] = [
+        "0100020202":"38770-MEE-612",
+        "0100020203":"38770-MEE-613",
+        "0100020302":"38770-MEE-622",
+        "01000F0102":"38770-MEL-643",
+        "01000F0202":"38770-MEL-613",
+        "01000F0302":"38770-MEL-622",
+        "01001A0101":"38770-MEL-D01",
+        "01001B0101":"38770-MEE-D01",
+        "01001B0301":"38770-MEE-F02",
+        "01001B0401":"38770-MEE-A02",
+        "01002B0101":"38770-MEL-D21",
+        "01002B0301":"38770-MEL-F21",
+        "01002B0401":"38770-MEL-A21",
+        "01002B0402":"38770-MEL-A22",
+        "01002B0502":"38770-MEL-L22",
+        "0100300101":"38770-MFA-D03",
+        "0100330103":"38770-MFJ-D04",
+        "0100330171":"38770-N1A-D00",
+        "0100330302":"38770-MFJ-F03",
+        "0100390101":"38770-MFG-D02",
+        "0100450103":"38770-KTW-903",
+        "01004C0601":"38770-MFM-702",
+        "01004C0701":"38770-MFM-651",
+        "0100530101":"38770-KTW-B02",
+        "01005E0103":"38770-MFL-644",
+        "01005E0301":"38770-MFL-622",
+        "01005E0401":"38770-MFL-671",
+        "01005E0503":"38770-MFL-773",
+        "01005E0601":"38770-MFL-702",
+        "01005EFD74":"38770-NLR-B31",
+        "01006A0101":"38770-MFN-D01",
+        "01006A0301":"38770-MFN-F01",
+        "01006B0801":"38770-GFM-601",
+        "01006D1101":"38770-GGE-941",
+        "01007B0101":"38770-MFR-642",
+        "01007C0102":"38770-MFJ-D42",
+        "01008F0101":"38770-MFT-642",
+        "01009C0101":"38770-MEW-D41",
+        "0100AA0301":"38770-MGE-623",
+        "0100B00102":"38770-MFL-761",
+        "0100B00301":"38770-MFL-741",
+        "0100B00401":"38770-MFL-691",
+        "0100B00501":"38770-MFL-861",
+        "0100B00601":"38770-MFL-J41",
+        "0100B00801":"38770-MFL-871",
+        "0100B41101":"38770-GGE-901",
+        "0100B70101":"38770-MFL-D21",
+        "0100B70301":"38770-MFL-F21",
+        "0100B70401":"38770-MFL-A21",
+        "0100B70501":"38770-MFL-L21",
+        "0100B70601":"38770-MFL-J21",
+        "0100B80502":"38770-KYJ-922",
+        "0100B80F01":"38770-KYJ-971",
+        "0100C50D02":"38770-KPP-T03",
+        "0100C60102":"38770-KTY-H52",
+        "0100CE0D01":"38770-KWW-642",
+        "0100CE0D02":"38770-KWW-643",
+        "0100E00101":"38770-MGM-D11",
+        "0100E80F02":"38770-KYZ-713",
+        "0100ED0101":"38770-MGF-D12",
+        "0100F30101":"38770-MGP-D01",
+        "0100F30301":"38770-MGP-F01",
+        "0100F30401":"38770-MGP-A01",
+        "0100F30501":"38770-MGP-L01",
+        "0100F30601":"38770-MGP-J01",
+        "0100F91103":"38770-KVG-V42",
+        "0100FA1001":"38770-KPP-N02",
+        "0100FB0E02":"38770-KYZ-T03",
+        "0100FC0101":"38770-MGH-641",
+        "0101021101":"38770-KZL-E12",
+        "0101030101":"38770-MGE-D01",
+        "0101030301":"38770-MGE-F11",
+        "0101080801":"38770-KVK-B31",
+        "01010C1101":"38770-KYZ-V21",
+        "01010E0D01":"38770-KYZ-T03",
+        "0101110F01":"38770-KPP-602",
+        "0101190101":"38770-MGE-D41",
+        "01011A0503":"38770-KZZ-914",
+        "01011A0D01":"38770-KZZ-902",
+        "01011B0F02":"38770-K15-903",
+        "01011E0F01":"38770-KZL-C31",
+        "0101200F01":"38770-K18-902",
+        "0101220801":"38770-MCG-602",
+        "0101250101":"38770-MGZ-D02",
+        "0101250501":"38770-MGZ-A03",
+        "0101250701":"38770-MGZ-U02",
+        "0101250B01":"38770-MGZ-C02",
+        "0101250B02":"38770-MGZ-C03",
+        "0101310802":"38770-KWT-703",
+        "0101320671":"38770-KYJ-R11",
+        "0101340F01":"38770-K25-901",
+        "0101350101":"38770-K26-931",
+        "0101350501":"38770-K26-911",
+        "0101350D01":"38770-K26-901",
+        "0101390102":"38770-MGC-D32",
+        "0101420101":"38770-MJC-D01",
+        "0101420171":"38770-N1A-D11",
+        "0101420401":"38770-MJC-A01",
+        "01014E0401":"38770-MJE-A02",
+        "01014E0D03":"38770-MJE-T15",
+        "01014E1201":"38770-MJE-G12",
+        "01015B0D01":"38770-KZZ-A22",
+        "01015F1101":"38770-KYZ-V71",
+        "0101610D01":"38770-K03-T61",
+        "0101700F01":"38770-KYE-942",
+        "0101740101":"38770-K33-D02",
+        "0101790101":"38770-K33-D22",
+        "0101790F02":"38770-K33-N03",
+        "0101820101":"38770-MJL-Y11",
+        "0101830101":"38770-MGP-D62",
+        "0101830302":"38770-MGP-F63",
+        "0101830401":"38770-MGP-A92",
+        "0101830D01":"38770-MGP-T42",
+        "0101870F02":"38770-K03-N32",
+        "0101880D01":"38770-K03-H01",
+        "01018B0F01":"38770-K41-N01",
+        "0101990D01":"30400-K36F-T01",
+        "01019C0101":"38770-MJE-D41",
+        "01019C0D02":"38770-MJE-T52",
+        "01019C1201":"38770-MJE-G52",
+        "0101A10F01":"38770-K46-N01",
+        "0101B10F01":"38770-K45-N01",
+        "0101B80103":"38770-K53-D03",
+        "0101BA0D01":"38770-KZV-A61",
+        "0101C90F01":"38770-K56-N01",
+        "0101CA0F01":"38770-K56-N11",
+        "0101CB1101":"38770-K56-V01",
+        "0101CD1801":"38770-K56-M01",
+        "0101D00D01":"30400-K60F-T01",
+        "0101DA0F01":"38770-K15-921",
+        "0101DD0D01":"38770-MJW-T11",
+        "0101DD0F01":"38770-MJW-N11",
+        "0101DE0101":"38770-MJW-D91",
+        "0101DE0F01":"38770-MJW-961",
+        "0101E40601":"38770-K64-J01",
+        "0101E40F03":"38770-K64-N04",
+        "0101E40F11":"38770-K64-N01",
+        "0101F20101":"38770-MJW-D51",
+        "0101F20801":"38770-MJW-B41",
+        "0101F20F01":"38770-MJW-N41",
+        "0101F30F01":"38770-K18-941",
+        "0101F80F01":"30400-K46-N31",
+        "0101FA0F01":"30400-K46-N21",
+        "0101FF0D01":"30400-K20J-T21",
+        "0102040F01":"38770-K45-N42",
+        "0102101011":"38770-MJE-S11",
+        "0102130501":"38770-K26-B13",
+        "0102130D01":"38770-K26-B02",
+        "0102180D01":"30400-K36S-T31",
+        "0102320F01":"38770-K84-901",
+        "0102360101":"38770-KZZ-J81",
+        "0102360D01":"38770-KZZ-J01",
+        "0102360F01":"38770-KZZ-L41",
+        "0102480401":"38770-MKF-A22",
+        "0102490101":"38770-MKF-D43",
+        "0102490501":"38770-MKF-L13",
+        "0102490E01":"38770-MKF-H11",
+        "0102560101":"38770-MJP-DA1",
+        "0102570501":"38770-K26-C31",
+        "0102580D01":"38770-K73-T32",
+        "01025A0D01":"38770-K87-T52",
+        "01025C0F01":"38770-MKG-N52",
+        "0102681101":"38770-G90-V02",
+        "0102780F01":"38770-MJW-NM1",
+        "01027D0101":"38770-MJE-BB1",
+        "01027D0701":"38770-MJE-VB1",
+        "01027D0D01":"38770-MJE-TB1",
+        "01027D0E02":"38770-MJE-HB3",
+        "01027F0F01":"30400-K93-N01",
+        "0102810D01":"30400-K93-T01",
+        "0102850101":"38770-MKF-D72",
+        "0102850111":"38770-MKFA-D72",
+        "01028501FF":"38770-NLS-000",
+        "0102890101":"38770-K95-A41",
+        "0102990D01":"30400-K97F-T01",
+        "01029E1801":"38770-K76-M02",
+        "0102A00D01":"38770-K94-T02",
+        "0102A10101":"38770-K98-E02",
+        "0102A22101":"38770-K0A-R11",
+        "0102A40101":"38770-MKK-D02",
+        "0102AD1801":"38770-K73-M41",
+        "0102B10101":"38770-K53-DB2",
+        "0102B50D01":"38770-K76-T62",
+        "0102B70401":"38770-K0A-A01",
+        "0102B70D02":"38770-KOA-T11",
+        "0102B90D01":"38770-K58-T81",
+        "0102CA0501":"38770-K0F-A01",
+        "0102D71F01":"38770-KPG-H01",
+        "0102DD0501":"38770-K28-A62",
+        "0102DE0501":"38770-KYK-D12",
+        "0102E40F01":"38770-K58-N41",
+        "0102E70F01":"38770-K18-961",
+        "0102E80501":"38770-MKE-A71",
+        "0102E90501":"38770-MKE-A81",
+        "0102F20111":"38770-MJW-DR1",
+        "0102F20511":"38770-MJW-AQ1",
+        "0102F60102":"38770-MKJ-D02",
+        "0102F80F01":"30400-K46-NA1",
+        "0103050101":"38770-MKN-D51",
+        "0103070D01":"30400-K59K-T11",
+        "01030A0D01":"30400-K60S-T71",
+        "01030E0501":"38770-K0G-962",
+        "0103110F01":"30400-K0J-N01",
+        "0103130F01":"38770-K15-601",
+        "0103130F11":"38770-K15-888",
+        "0103141101":"38770-K73-V42",
+        "0103160801":"38770-K99-B02",
+        "01031A0101":"38770-MKN-D11",
+        "01031A0501":"38770-MKN-L32",
+        "01031A0D01":"38770-MKN-T11",
+        "01031A1201":"38770-MKN-DB1",
+        "01031A1801":"38770-MKN-U11",
+        "0103250F01":"38770-K45-NA1",
+        "0103250F11":"38770-K45-NA1",
+        "0103261801":"38770-K47-M01",
+        "0103380101":"38770-MKFA-DK2",
+        "0103380D01":"38770-MKFA-A22",
+        "01033E0D01":"38770-K73-T61",
+        "01033F1801":"38770-K73-M62",
+        "01034C0D01":"38770-K58-TC2",
+        "01034F1801":"38770-K73-TC2",
+        "0103591101":"38770-K56-V51",
+        "01037C0D01":"30400-K0WF-T01",
+        "0103920F01":"38770-K56-NJ1",
+        "0103931801":"38770-K56-M91",
+        "0103B60503":"38770-MKE-AF3",
+        "0103BE0E01":"38770-MKN-HB2",
+        "0103BF0E01":"38770-MKN-HF2",
+        "0103CF0D01":"30400-K1ZF-T11",
+        "0103D00D01":"30400-K1ZF-T01",
+        "0103DC0F01":"38770-K64-NB1",
+        "0103FA0D01":"38770-K1M-T01",
+        "0104070501":"38770-K1T-A11",
+        "0104070D01":"38770-K1T-T01",
+        "0104080F01":"38770-K2F-N01",
+        "01040F0D01":"38770-K2J-T01",
+        "0104130F01":"30400-K2F-N11",
+        "01046D0D01":"30400-K2SF-T01",
+        "0104780D01":"30400-K2TA-T02",
+        "01047B0D01":"38770-K3F-T01",
+        "01048E0D01":"30400-K0WM-TA1",
+        "0104DC0D01":"30400-K2VH-T11",
+        "0105040D01":"30400-K1ZP-T71",
+        "0105050D01":"30400-K1ZP-T51",
+        "01052A0D01":"30400-K3MF-T01",
+        "0105550D01":"38770-K2J-TH1",
+        "0105950D01":"30400-K2TG-T21",
+        "0105B00D02":"30400-K1ZT-TC2",
+        "0105B30D01":"30400-K1ZT-TC1",
+        "0105B40D01":"30400-K1ZT-TF1",
+        "0106270D01":"38770-K3F-T41",
+        "0106900D11":"38770-K2TK-T51",
+        "0106A70D01":"30400-K3MH-T71",
+        "0800AB0101":"38770-MGE-D02",
+        "0800AB0301":"38770-MGE-F02",
+        "0801040101":"38770-MGH-D21",
+        "0801040301":"38770-MGH-F21",
+        "08017D0101":"38770-MGH-N12",
+        "08017D0301":"38770-MGH-M12",
+        "0801DF0101":"38770-MKA-D71",
+        "0801EB0502":"38770-HL6-A05",
+        "08024C0101":"38770-MKH-D01",
+        "08024CFFFE":"38770-MKH-D42",
+        "08024CFFFF":"38770-MKH-D22",
+        "0802E60102":"38770-MKH-D23",
+        "0802E60E01":"38770-MKH-C02",
+        "0802E60E02":"38770-MKH-C03",
+        "0D02FC0401":"38770-HR6-MO2"
+    ]
+    private lazy var vehicleCatalog:[ECUModelInfo] = Bundle.main.url(forResource:"ecu_catalog",withExtension:"json").flatMap{try? Data(contentsOf:$0)}.flatMap{try? JSONDecoder().decode([ECUModelInfo].self,from:$0)} ?? []
+    var livePartCode:String { Self.ecmParts[verifiedECMID] ?? "" }
+    private var liveModel:ECUModelInfo? {
+        guard !livePartCode.isEmpty else{return nil}
+        let matches=vehicleCatalog.filter{$0.ecuCode==livePartCode}
+        return matches.count==1 ? matches.first : nil
+    }
+    var liveModelName:String { liveModel?.name ?? "" }
+    private func acceptECMID(_ id:String) {
+        guard id != verifiedECMID else{return}
+        if !verifiedECMID.isEmpty {stopRun()}
+        verifiedECMID=id;afrProfile=nil;clearAFR();ensureCatalogAFRProfile()
+    }
+    var liveProfileMatches:Bool { !livePartCode.isEmpty && liveModel != nil && afrProfile?.ecuCode == livePartCode }
+
     private var ecmIDChar:CBCharacteristic?
     private var lastECMIDCheck = Date.distantPast
     @Published var samples: [Double] = []
     @Published var afrProfile: AFRProfile?
     func setAFRProfile(_ p: AFRProfile) {
         if simActive && p.id != afrProfile?.id {return}
+        if !simActive && enabled && (liveModel == nil || p.ecuCode != livePartCode) {return}
         if afrProfile?.id != p.id { afrProfile=p;clearAFR() }
         if !simActive && profileBeforeSim == nil {UserDefaults.standard.set(p.id,forKey:"PhiLinPreferredAFRPair")}
     }
-    // Restore a known profile, never claim it is the ID decoded from the motorcycle.
     func ensureCatalogAFRProfile() {
-        guard !simActive, afrProfile == nil else {return}
-        guard let url=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json"),
-              let data=try? Data(contentsOf:url),
-              let models=try? JSONDecoder().decode([ECUModelInfo].self,from:data) else {return}
+        guard !simActive, enabled, afrProfile == nil, let model=liveModel else{return}
+        let pairs=model.afrProfiles ?? []
         let preferred=UserDefaults.standard.string(forKey:"PhiLinPreferredAFRPair") ?? ""
-        let all=models.flatMap{$0.afrProfiles ?? []}
-        if let exact=all.first(where:{$0.id==preferred}) {setAFRProfile(exact);return}
-        // The only configured vehicle default is ADV160; this is an offline draft,
-        // not an ECU-ID read and is never used to authorize ECU writes.
-        if let base=models.first(where:{$0.id=="K0WM-TA1" && $0.ecuCode=="30400-K0WM-TA1"}),
-           let fuel=base.afrProfiles?.first(where:{$0.mapName.contains("Fuel 1")}) {
-            setAFRProfile(fuel)
-        }
-    }
-    var offlineVehicleIdentity: String {
-        if let p=afrProfile {return p.name+" • "+p.ecuCode}
-        return "Honda ADV160 • 30400-K0WM-TA1"
+        if let p=pairs.first(where:{$0.id==preferred}) {setAFRProfile(p);return}
+        let fileSets=Set(pairs.map{$0.binSHA+"|"+$0.xdfSHA})
+        if fileSets.count==1, let p=(pairs.first(where:{$0.mapName.contains("Fuel 1")}) ?? pairs.first) {setAFRProfile(p)}
     }
     @Published var afrSamples: [Double?] = []
     @Published var afrCells: [Int: AFRCell] = [:]
@@ -466,7 +741,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         do {
             if compareURL == nil || !FileManager.default.fileExists(atPath:compareURL?.path ?? "") { let url=try runFolder().appendingPathComponent("afr_compare_"+UUID().uuidString+".csv");try Data("unix_ms,rpm,tps_pct,estimated_afr,reference_afr,error_est_minus_ref\n".utf8).write(to:url,options:.atomic);compareURL=url }
             guard let url=compareURL else{return};let h=try FileHandle(forWritingTo:url);defer{try? h.close()};try h.seekToEnd();let err=est-ref
-            try h.write(contentsOf:Data("\(Int64(Date().timeIntervalSince1970*1000)),\(rpm),\(tps),\(est),\(ref),\(err)\n".utf8));comparison.append(err);if let key=afrProfile?.bin(rpm,tps) { var cell=afrCells[key] ?? AFRCell();cell.referenceCount+=1;cell.referenceSum+=ref;afrCells[key]=cell };lastComparedSample=lastSample;loadRuns();compareMessage=thai ? "บันทึกคู่เปรียบเทียบแล้ว" : "Comparison pair saved"
+            try h.write(contentsOf:Data("\(Int64(Date().timeIntervalSince1970*1000)),\(rpm),\(tps),\(est),\(ref),\(err)\n".utf8));comparison.append(err);if liveProfileMatches, let key=afrProfile?.bin(rpm,tps) { var cell=afrCells[key] ?? AFRCell();cell.referenceCount+=1;cell.referenceSum+=ref;afrCells[key]=cell };lastComparedSample=lastSample;loadRuns();compareMessage=thai ? "บันทึกคู่เปรียบเทียบแล้ว" : "Comparison pair saved"
         } catch { compareMessage=thai ? "บันทึกไม่สำเร็จ" : "Save failed" }
     }
     private func sampleAFR(_ x:[String:Double]) {
@@ -474,6 +749,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard let rpm=x["rpm"],let tps=x["tps_pct"],rpm.isFinite,tps.isFinite,rpm>0,(0...100).contains(tps) else {phasePrevious=nil;steadySince=nil;return}
         let ph=phase(rpm,tps)
         if simActive && x["replay"]==1,let session=x["source_session"],let elapsed=x["source_elapsed"] {guard seenReplayFrames.insert("\(session):\(elapsed)").inserted else{return}}
+        guard simActive || liveProfileMatches else{return}
         guard let a=x["afr"],a.isFinite,(8...25).contains(a),let inj=x["inj_ms"],inj>0,let key=afrProfile?.bin(rpm,tps) else{return}
         func add(_ old:AFRCell)->AFRCell {var cell=old;guard cell.count<1000000 else{return cell};cell.count+=1;cell.sum+=a;cell.sumSq+=a*a
             if let map=x["map_kpa"],map.isFinite {cell.mapCount+=1;cell.mapSum+=map};cell.injCount+=1;cell.injSum+=inj;return cell}
@@ -584,7 +860,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         }.resume()
     }
     func scan() {
-        enabled = true; devices = []; values = [:]; samples = []; clearAFR()
+        enabled = true; devices = []; values = [:]; samples = []; verifiedECMID="";afrProfile=nil;clearAFR()
         if central == nil { central = CBCentralManager(delegate:self, queue:nil) }
         else if central?.state == .poweredOn { startScan() }
         else { state = "bluetooth" }
@@ -592,10 +868,10 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private func startScan() { guard enabled, peer == nil else { return }; state = "scan"; central?.scanForPeripherals(withServices:[Self.service],options:nil) }
     func choose(_ p: CBPeripheral) { retries=0; connect(p) }
     private func connect(_ p:CBPeripheral) { central?.stopScan(); devices=[]; peer=p;state="connecting";p.delegate=self;central?.connect(p,options:nil);let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+12){[weak self] in guard let self=self,self.enabled,self.attempt==stamp,self.state=="connecting",self.peer?.identifier==p.identifier else{return};self.central?.cancelPeripheralConnection(p)} }
-    func stop() { let wasSim=simActive;simTimer?.invalidate();simTimer=nil;simPaused=false;resetMonitorLink();hybridEpoch=UUID();afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; verifiedECMID="";ecmIDChar=nil;state="off"; lastSequence=nil;if wasSim {clearAFR();afrProfile=profileBeforeSim;profileBeforeSim=nil;samples=[];loadRuns()} }
+    func stop() { let wasSim=simActive;simTimer?.invalidate();simTimer=nil;simPaused=false;resetMonitorLink();hybridEpoch=UUID();afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; verifiedECMID="";afrProfile=nil;clearAFR();ecmIDChar=nil;state="off"; lastSequence=nil;if wasSim {clearAFR();afrProfile=profileBeforeSim;profileBeforeSim=nil;samples=[];loadRuns()} }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard !simActive else{return}
-        if central.state == .poweredOn { startScan() } else { resetMonitorLink();stopRun();values=[:]; state=enabled ? "bluetooth":"off"; timer?.invalidate(); timer=nil; peer=nil; characteristic=nil; pending=false; lastSequence=nil }
+        if central.state == .poweredOn { startScan() } else { resetMonitorLink();stopRun();values=[:]; state=enabled ? "bluetooth":"off"; timer?.invalidate(); timer=nil; peer=nil; characteristic=nil; pending=false; verifiedECMID="";afrProfile=nil;clearAFR();lastSequence=nil }
     }
     func centralManager(_ central: CBCentralManager,didDiscover peripheral:CBPeripheral,advertisementData:[String:Any],rssi RSSI:NSNumber) {
         guard enabled, peer == nil, (peripheral.name ?? (advertisementData[CBAdvertisementDataLocalNameKey] as? String) ?? "").hasPrefix("ADV_SEAT") else { return }
@@ -604,14 +880,14 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func centralManager(_ central:CBCentralManager,didConnect peripheral:CBPeripheral) { guard enabled, peer?.identifier==peripheral.identifier else { central.cancelPeripheralConnection(peripheral);return }; peripheral.delegate=self; peripheral.discoverServices([Self.service]) }
     func centralManager(_ central:CBCentralManager,didFailToConnect peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
-    private func lost(_ p:CBPeripheral) { guard peer?.identifier==p.identifier else { return };afrSamples=[];phasePrevious=nil;steadySince=nil;resetMonitorLink();hybridEpoch=UUID(); stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";verifiedECMID="";ecmIDChar=nil;lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
+    private func lost(_ p:CBPeripheral) { guard peer?.identifier==p.identifier else { return };afrSamples=[];phasePrevious=nil;steadySince=nil;resetMonitorLink();hybridEpoch=UUID(); stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";verifiedECMID="";afrProfile=nil;clearAFR();ecmIDChar=nil;lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
     func peripheral(_ peripheral:CBPeripheral,didDiscoverServices error:Error?) { guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let service=peripheral.services?.first(where:{$0.uuid==Self.service}) else { state="unsupported";return }; peripheral.discoverCharacteristics([Self.snapshot,Self.monitorUUID,Self.commandUUID,Self.ecmIdentity],for:service) }
     func peripheral(_ peripheral:CBPeripheral,didDiscoverCharacteristicsFor service:CBService,error:Error?) {
         guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let c=service.characteristics?.first(where:{$0.uuid==Self.snapshot && $0.properties.contains(.read)}) else { state="unsupported";return }
         monitorChar=service.characteristics?.first(where:{$0.uuid==Self.monitorUUID && $0.properties.contains(.notify)});
         commandChar=service.characteristics?.first(where:{$0.uuid==Self.commandUUID});
         ecmIDChar=service.characteristics?.first(where:{$0.uuid==Self.ecmIdentity && $0.properties.contains(.read)});
-        verifiedECMID="";lastECMIDCheck = .distantPast;configureMonitor()
+        verifiedECMID="";afrProfile=nil;clearAFR();lastECMIDCheck = .distantPast;configureMonitor()
         characteristic=c; retries=0; state="waiting"; lastReply=Date();lastSequence=nil;timer?.invalidate()
         timer=Timer.scheduledTimer(withTimeInterval:0.4,repeats:true){[weak self] _ in self?.tick()};tick()
     }
@@ -630,8 +906,8 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if characteristic.uuid==Self.monitorUUID {if error==nil,let d=characteristic.value{monitorAppend(d)};return}
         if characteristic.uuid==Self.ecmIdentity {
             if error==nil, let d=characteristic.value,let id=String(data:d,encoding:.ascii)?.uppercased(),
-               id.count==10,id.allSatisfy({$0.isHexDigit}) {verifiedECMID=id}
-            else if let d=characteristic.value, String(data:d,encoding:.ascii)=="WAIT" {verifiedECMID=""}
+               id.count==10,id.allSatisfy({$0.isHexDigit}) {acceptECMID(id)}
+            else {acceptECMID("")}
             return
         }
         guard characteristic.uuid==Self.snapshot else{return};pending=false
@@ -703,8 +979,10 @@ VStack(alignment:.leading,spacing:8) {
                                     Text("Seat V"+seat.version).font(.caption)
                                     Text(seat.verifiedECMID.isEmpty ? tr("ECM-ID จากรถ: รอข้อมูลยืนยัน","Live ECM-ID: awaiting verified reply") : ("ECM-ID: "+seat.verifiedECMID+" • "+tr("อ่านยืนยันจาก ECU","ECU response validated")))
                                         .font(.caption2).foregroundColor(.orange)
-                                    Text(tr("โปรไฟล์ในคลัง (ไม่ยืนยันกับรถ): ","Offline catalog profile (unverified): ")+seat.offlineVehicleIdentity)
-                                        .font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                                    if !seat.verifiedECMID.isEmpty {
+                                        Text(seat.liveModelName.isEmpty ? (tr("ยังไม่รู้จักรุ่นรถ","Unknown vehicle")+(seat.livePartCode.isEmpty ? "" : " • "+seat.livePartCode)) : seat.liveModelName+" • "+seat.livePartCode)
+                                            .font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                                    }
                                 }
                                 Button { page=17 } label: {Label(tr("โหมดรถจำลอง SIM","Vehicle simulator SIM"),systemImage:"speedometer")}.buttonStyle(.borderedProminent).tint(.orange)
                                 if seat.runActive { Text(tr("กำลังบันทึก \(seat.runCount) ตัวอย่าง","Recording \(seat.runCount) samples")).foregroundColor(.red) }
@@ -823,7 +1101,7 @@ ScrollView {
                              Spacer()
                              Button("TH/EN") { thai.toggle() }
                          }.font(.caption.bold()).foregroundColor(accent).padding(.horizontal, 10).padding(.vertical, 5).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.28))).cornerRadius(12).padding(.horizontal,8) }
-                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,theme:appTheme,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on},onExit:{tuneFocused=false;page=0}).id("tune-\(page)-\(seat.simActive)").frame(maxWidth:.infinity,maxHeight:.infinity)
+                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,theme:appTheme,profileID:seat.afrProfile?.id ?? "",liveCode:seat.livePartCode,liveConnected:direct && !seat.simActive,onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on},onExit:{tuneFocused=false;page=0}).id("tune-\(page)-\(seat.simActive)-\(direct)-\(seat.verifiedECMID)").frame(maxWidth:.infinity,maxHeight:.infinity)
                      }.padding(.bottom,12).onDisappear{tuneFocused=false}
                  } else if page == 11 {
                      VStack(spacing:6) {
@@ -2295,6 +2573,8 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
  var browse:Bool=false
  var theme:String="green"
  var profileID:String=""
+ var liveCode:String=""
+ var liveConnected:Bool=false
  var onPair:(AFRProfile)->Void={_ in}
  var onFocus:(Bool)->Void={_ in}
  var onExit:()->Void={}
@@ -2364,7 +2644,7 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
      let slim:[[String:Any]]=models.map{["id":$0.id,"name":$0.name,"family":$0.family,"ecuCode":$0.ecuCode,"hasBin":$0.hasBin,"hasXdf":$0.hasXdf,"pairs":($0.afrProfiles ?? []).map{p in ["id":p.id,"binSHA":p.binSHA,"xdfSHA":p.xdfSHA,"binName":p.binName,"xdfName":p.xdfName]}]}
      let data=(try? JSONSerialization.data(withJSONObject:slim)) ?? Data("[]".utf8)
      let pair=Self.saved()
-     let html=Self.html.replacingOccurrences(of:"__PHI_ACCENT__",with:phiTheme(theme).primaryHex).replacingOccurrences(of:"__PHI_SECONDARY__",with:phiTheme(theme).secondaryHex).replacingOccurrences(of:"__TH__",with:thai ? "true":"false").replacingOccurrences(of:"__AUTO_ADV__",with:autoADV ? "true":"false").replacingOccurrences(of:"__BROWSE__",with:browse ? "true":"false").replacingOccurrences(of:"__PROFILE_B64__",with:Data(profileID.utf8).base64EncodedString()).replacingOccurrences(of:"__MODELS_B64__",with:data.base64EncodedString()).replacingOccurrences(of:"__BASE_B64__",with:Data((pair["base"] ?? UserDefaults.standard.string(forKey:"ecuAPIBase") ?? "").utf8).base64EncodedString()).replacingOccurrences(of:"__KEY_B64__",with:Data((pair["key"] ?? "").utf8).base64EncodedString())
+     let html=Self.html.replacingOccurrences(of:"__PHI_ACCENT__",with:phiTheme(theme).primaryHex).replacingOccurrences(of:"__PHI_SECONDARY__",with:phiTheme(theme).secondaryHex).replacingOccurrences(of:"__TH__",with:thai ? "true":"false").replacingOccurrences(of:"__AUTO_ADV__",with:autoADV ? "true":"false").replacingOccurrences(of:"__BROWSE__",with:browse ? "true":"false").replacingOccurrences(of:"__PROFILE_B64__",with:Data(profileID.utf8).base64EncodedString()).replacingOccurrences(of:"__LIVE_CODE_B64__",with:Data(liveCode.utf8).base64EncodedString()).replacingOccurrences(of:"__LIVE_CONNECTED__",with:liveConnected ? "true":"false").replacingOccurrences(of:"__MODELS_B64__",with:data.base64EncodedString()).replacingOccurrences(of:"__BASE_B64__",with:Data((pair["base"] ?? UserDefaults.standard.string(forKey:"ecuAPIBase") ?? "").utf8).base64EncodedString()).replacingOccurrences(of:"__KEY_B64__",with:Data((pair["key"] ?? "").utf8).base64EncodedString())
      web.loadHTMLString(html,baseURL:nil);return web
  }
  static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator){uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneCloud");uiView.configuration.userContentController.removeScriptMessageHandler(forName:"tuneFocus");for name in ["offlinePair","selectPair","tuneDraft"]{uiView.configuration.userContentController.removeScriptMessageHandler(forName:name,contentWorld:.page)}}
@@ -2514,7 +2794,7 @@ body{width:100%;max-width:none!important}
 <div class="row" id="mapHeader"><select id="tables"></select><select id="viewMode" aria-label="Map view"><option value="table">ตาราง</option><option value="2d">กราฟ 2D</option><option value="3d">กราฟ 3D</option></select><button id="current"></button><button id="reference"></button><button id="delta"></button></div>
 <div class="row" id="editorBar"><select id="gesturePick" aria-label="Gesture mode"><option value="pan">เลื่อน</option><option value="select">เลือกช่อง</option><option value="zoom">ซูม</option></select><button id="fitGrid"></button><button id="mapTools"></button><button id="saveDraft"></button><button id="undoDraft"></button><button id="moreEdit"></button></div>
 <div id="advancedEdit" class="row" hidden><div hidden><button id="panMode"></button><button id="zoomMode"></button><button id="selectMode" class="active"></button></div><button id="resetGrid">100%</button><input id="zoomRange" type="range" min="8" max="200" value="100" aria-label="Zoom"><span id="zoomLabel">100%</span><input id="pct" type="number" min="-100" max="100" step="0.1" value="0"><button id="minusPct"></button><button id="plusPct"></button><button id="preview"></button><button id="clear"></button></div>
-<p id="stat"></p><p id="detail"></p><p id="draft"></p><div id="grid"></div><section id="graphStage" hidden><div id="graphTop"><button id="graphPrev" type="button">◀</button><span id="graphRowLabel"></span><button id="graphNext" type="button">▶</button><span id="graphTip"></span></div><canvas id="graphCanvas" aria-label="Interactive ECU map graph"></canvas><p id="graphStatus"></p></section><p id="lock"></p><section id="toolsPanel" hidden role="dialog" aria-modal="true" aria-labelledby="toolsTitle"><div id="toolsCard"><div class="row"><h2 id="toolsTitle" style="flex:1"></h2><button id="toolsClose" type="button"></button></div><p id="toolsHelp"></p><div class="row"><select id="toolOperation" aria-label="Map tool"></select><div id="toolValueRow" class="row"><label id="toolValueLabel" for="toolNumber"></label><input id="toolNumber" type="number" step="any" inputmode="decimal" value="0"></div><div id="toolReferenceRow" class="row" hidden><label id="toolReferenceLabel" for="toolReferenceFile"></label><input id="toolReferenceFile" type="file" accept=".bin,application/octet-stream"><span id="toolReferenceStatus"></span></div></div><p id="toolExplain"></p><div class="row"><button id="toolApply" type="button"></button></div></div></section><div class="hidden"><span id="sub"></span><span id="choose"></span><span id="desc"></span><span id="modehint"></span></div><div id="cloudModal" class="hidden"><section class="cloudPanel" role="dialog" aria-modal="true"><div class="row"><h2 id="cloudTitle" style="flex:1"></h2><button id="lambdaCloud">AFR / λ</button><button id="cloudBack"></button><button id="cloudClose"></button></div><details id="cloudConfig"><summary id="configTitle"></summary><div class="row"><input id="cloudBase" type="url" placeholder="https://…"><input id="cloudKey" type="password" autocomplete="off"><button id="connectCloud"></button><button id="forget"></button></div></details><div class="row"><input id="modelSearch" type="search"><button id="refreshCloud"></button></div><div id="ecuMatchRow" class="row"><label id="ecuMatchLabel" for="ecuMatchInput"></label><input id="ecuMatchInput" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="30400-K0WM-TA1"><button id="ecuMatchBtn" type="button"></button></div><p id="ecuMatchStatus" role="status"></p><p id="cloudStatus" role="status"></p><div id="modelFilters"><select id="familyFilter"></select><div id="azIndex"></div></div><p id="modelCount"></p><div id="modelList" class="modelList"></div><div id="modelDetail" class="hidden"><p id="modelName"></p><div id="pairChoices"></div><div id="fileChoices" hidden><label id="binLabel"></label><select id="cloudBin"></select><label id="xdfLabel"></label><select id="cloudXdf"></select><label id="stockLabel"></label><select id="cloudStock"></select><div class="row"><button id="loadPair"></button><button id="flashCloud"></button></div></div><details><summary id="uploadTitle"></summary><input id="uploadFile" type="file" accept=".bin,.xdf"><button id="uploadButton"></button></details></div><details id="archivePanel"><summary id="archiveTitle"></summary><input id="archiveFile" type="file" accept=".zip,application/zip"><button id="archiveButton"></button><p id="archiveHint"></p></details></section></div><section id="lambdaPanel" hidden><button id="lambdaClose" style="float:right"></button><h2>AFR / Lambda</h2><p id="lambdaHint"></p><label><span id="lambdaLabel"></span><input id="afrRead" inputmode="decimal" placeholder="13.0"></label><label><span id="scaleLabel"></span><input id="afrScale" inputmode="decimal" placeholder="14.7"></label><output id="lambdaOut"></output><p id="lambdaInfo"></p></section><section id="flashPanel" hidden aria-modal="true" role="dialog"><div class="row"><h2 id="flashTitle" style="flex:1"></h2><button id="flashClose"></button></div><div id="flashVehicle" class="flashBox"></div><p id="flashWarning" class="flashWarn"></p><label for="flashECU" id="flashECULabel"></label><input id="flashECU" type="text" autocomplete="off" autocapitalize="characters" placeholder="30400-…"><label for="flashSource" id="flashSourceLabel"></label><select id="flashSource"></select><div id="flashFileArea"><label for="flashFile" id="flashFileLabel"></label><input id="flashFile" type="file" accept=".bin,application/octet-stream"></div><p id="flashHint" class="flashWarn"></p><div class="row"><button id="flashCheck"></button></div><div class="flashBox" aria-live="polite"><pre id="flashResult"></pre></div><div class="flashBox"><strong id="flashProtocolTitle"></strong><pre id="flashProtocol"></pre></div></section><script>
+<p id="stat"></p><p id="detail"></p><p id="draft"></p><div id="grid"></div><section id="graphStage" hidden><div id="graphTop"><button id="graphPrev" type="button">◀</button><span id="graphRowLabel"></span><button id="graphNext" type="button">▶</button><span id="graphTip"></span></div><canvas id="graphCanvas" aria-label="Interactive ECU map graph"></canvas><p id="graphStatus"></p></section><p id="lock"></p><section id="toolsPanel" hidden role="dialog" aria-modal="true" aria-labelledby="toolsTitle"><div id="toolsCard"><div class="row"><h2 id="toolsTitle" style="flex:1"></h2><button id="toolsClose" type="button"></button></div><p id="toolsHelp"></p><div class="row"><select id="toolOperation" aria-label="Map tool"></select><div id="toolValueRow" class="row"><label id="toolValueLabel" for="toolNumber"></label><input id="toolNumber" type="number" step="any" inputmode="decimal" value="0"></div><div id="toolReferenceRow" class="row" hidden><label id="toolReferenceLabel" for="toolReferenceFile"></label><input id="toolReferenceFile" type="file" accept=".bin,application/octet-stream"><span id="toolReferenceStatus"></span></div></div><p id="toolExplain"></p><div class="row"><button id="toolApply" type="button"></button></div></div></section><div class="hidden"><span id="sub"></span><span id="choose"></span><span id="desc"></span><span id="modehint"></span></div><div id="cloudModal" class="hidden"><section class="cloudPanel" role="dialog" aria-modal="true"><div class="row"><h2 id="cloudTitle" style="flex:1"></h2><button id="lambdaCloud">AFR / λ</button><button id="cloudBack"></button><button id="cloudClose"></button></div><details id="cloudConfig"><summary id="configTitle"></summary><div class="row"><input id="cloudBase" type="url" placeholder="https://…"><input id="cloudKey" type="password" autocomplete="off"><button id="connectCloud"></button><button id="forget"></button></div></details><div class="row"><input id="modelSearch" type="search"><button id="refreshCloud"></button></div><div id="ecuMatchRow" class="row"><label id="ecuMatchLabel" for="ecuMatchInput"></label><input id="ecuMatchInput" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="ECU code"><button id="ecuMatchBtn" type="button"></button></div><p id="ecuMatchStatus" role="status"></p><p id="cloudStatus" role="status"></p><div id="modelFilters"><select id="familyFilter"></select><div id="azIndex"></div></div><p id="modelCount"></p><div id="modelList" class="modelList"></div><div id="modelDetail" class="hidden"><p id="modelName"></p><div id="pairChoices"></div><div id="fileChoices" hidden><label id="binLabel"></label><select id="cloudBin"></select><label id="xdfLabel"></label><select id="cloudXdf"></select><label id="stockLabel"></label><select id="cloudStock"></select><div class="row"><button id="loadPair"></button><button id="flashCloud"></button></div></div><details><summary id="uploadTitle"></summary><input id="uploadFile" type="file" accept=".bin,.xdf"><button id="uploadButton"></button></details></div><details id="archivePanel"><summary id="archiveTitle"></summary><input id="archiveFile" type="file" accept=".zip,application/zip"><button id="archiveButton"></button><p id="archiveHint"></p></details></section></div><section id="lambdaPanel" hidden><button id="lambdaClose" style="float:right"></button><h2>AFR / Lambda</h2><p id="lambdaHint"></p><label><span id="lambdaLabel"></span><input id="afrRead" inputmode="decimal" placeholder="13.0"></label><label><span id="scaleLabel"></span><input id="afrScale" inputmode="decimal" placeholder="14.7"></label><output id="lambdaOut"></output><p id="lambdaInfo"></p></section><section id="flashPanel" hidden aria-modal="true" role="dialog"><div class="row"><h2 id="flashTitle" style="flex:1"></h2><button id="flashClose"></button></div><div id="flashVehicle" class="flashBox"></div><p id="flashWarning" class="flashWarn"></p><label for="flashECU" id="flashECULabel"></label><input id="flashECU" type="text" autocomplete="off" autocapitalize="characters" placeholder="30400-…"><label for="flashSource" id="flashSourceLabel"></label><select id="flashSource"></select><div id="flashFileArea"><label for="flashFile" id="flashFileLabel"></label><input id="flashFile" type="file" accept=".bin,application/octet-stream"></div><p id="flashHint" class="flashWarn"></p><div class="row"><button id="flashCheck"></button></div><div class="flashBox" aria-live="polite"><pre id="flashResult"></pre></div><div class="flashBox"><strong id="flashProtocolTitle"></strong><pre id="flashProtocol"></pre></div></section><script>
 'use strict';
 const $=id=>document.getElementById(id);let th=__TH__;const tr=(a,b)=>th?a:b;document.documentElement.lang=th?'th':'en';
 const words={sub:tr('วิเคราะห์ตารางออฟไลน์ • รุ่นทดลอง','Offline calibration review • Preview'),l1:tr('BIN ที่ใช้งาน','Current BIN'),l2:tr('BIN อ้างอิง (ไม่บังคับ)','Reference BIN (optional)'),l3:'XDF',choose:tr('เลือกหมวดและตาราง','Choose category and table'),current:tr('ปัจจุบัน','Current'),reference:tr('อ้างอิง','Reference'),delta:tr('ส่วนต่าง %','Delta %'),modehint:tr('แตะช่องเพื่อเลือก • ลากเพื่อเลื่อน • + / − ซูม','Tap cells to select • drag to scroll • + / − zoom'),preview:tr('ทดลองเปลี่ยน %','Preview change %'),clear:tr('ล้างการเลือก','Clear selection'),lock:tr('แก้ร่างเท่านั้น • ไม่แก้ BIN ไม่เขียน ECU • ยังไม่ยืนยัน Checksum หรือความถูกต้องของ XDF','Draft only • No BIN changes or ECU writes • Checksum and XDF accuracy unverified')};Object.assign(words,{files:tr('ไฟล์ BIN / XDF','BIN / XDF files'),selectMode:tr('เลือกช่อง','Select'),panMode:tr('เลื่อน','Pan'),minusPct:'−%',plusPct:'+%',offline:tr('ออฟไลน์ • จำลองเท่านั้น','OFFLINE • Preview only')});Object.keys(words).forEach(k=>$(k).textContent=words[k]);$('pct').setAttribute('aria-label',tr('เปอร์เซ็นต์ที่ต้องการจำลอง','Preview percentage'));$('tables').setAttribute('aria-label',words.choose);
@@ -2543,7 +2823,7 @@ function updateLiveTuneGate(model){
     const title=document.createElement('strong'),value=document.createElement('span');
     title.textContent=label;value.textContent=detail;card.append(title,value);list.append(card);
  }
- $('liveTuneNote').textContent=tr('โหมดนี้ใช้ตรวจความพร้อมเท่านั้น • ปรับตารางได้เป็นร่าง ไม่ส่งคำสั่งเขียน ECU หรือ Flash • ยังไม่มีจูนสดบน K0WM-TA1','Readiness review only • editing stays in draft; no ECU RAM/flash writes • live tuning of K0WM-TA1 is not verified.');
+ $('liveTuneNote').textContent=tr('โหมดนี้ใช้ตรวจความพร้อมเท่านั้น • ปรับตารางได้เป็นร่าง ไม่ส่งคำสั่งเขียน ECU หรือ Flash • ยังไม่เปิดการเขียน ECU สด','Readiness review only • editing stays in draft; no ECU RAM/flash writes • live ECU writes are not enabled.');
 }
 
 let activeIdentitySource='offline';
@@ -2553,7 +2833,7 @@ function updateVehicleIdentity(m,source='offline'){
  if(!m){$('vehicleTitle').textContent=tr('ยังไม่เลือกรถ','No vehicle selected');$('vehicleMeta').textContent=tr('เลือกคู่ BIN/XDF ก่อนสร้างร่าง','Choose a BIN/XDF pair');$('vehicleVerify').textContent='';updateLiveTuneGate(null);return}
  $('vehicleTitle').textContent=m.name||m.id||tr('ไม่ทราบรุ่น','Unknown model');
  $('vehicleMeta').textContent='ID: '+(m.id||'—')+'   •   ECU: '+(m.ecuCode||'—');
- $('vehicleVerify').textContent=source==='sim'?tr('จำลอง • ไม่ใช่ ECU สด','SIM • Not live ECU'):source==='local'?tr('ไฟล์จากเครื่อง • ตรวจรหัสเอง','Local files • Verify ID'):tr('จากคลัง • ตรวจรหัสจริง','Catalog only • Verify ECU ID');
+ $('vehicleVerify').textContent=source==='sim'?tr('จำลอง • ไม่ใช่ ECU สด','SIM • Not live ECU'):source==='local'?tr('ไฟล์จากเครื่อง • ตรวจรหัสเอง','Local files • Verify ID'):(__LIVE_CONNECTED__&&m.ecuCode===decode64('__LIVE_CODE_B64__')?tr('ตรง ECM-ID • ร่างไฟล์เท่านั้น','ECM-ID match • draft only'):tr('จากคลัง • ตรวจรหัสจริง','Catalog only • Verify ECU ID'));
  updateLiveTuneGate(m);
 }
 updateVehicleIdentity(null);
@@ -2930,9 +3210,10 @@ function showModels(){pickModel=null;showECUMatch();$('modelFilters').classList.
 function opts(el,files,optional=false){el.replaceChildren();let blank=document.createElement('option');blank.value='';blank.textContent=optional?tr('ไม่ใช้','None'):tr('เลือกไฟล์','Choose file');el.append(blank);for(let f of files){let o=document.createElement('option');o.value=String(cloudFiles.indexOf(f));o.textContent=f.name+' • '+f.size+' B';el.append(o)}if(!optional&&files.length===1)el.value=String(cloudFiles.indexOf(files[0]))}
 async function offlineBytes(sha){if(!/^[a-f0-9]{64}$/.test(sha))throw Error('invalid hash');let packed=window.webkit?.messageHandlers?.offlinePair?await window.webkit.messageHandlers.offlinePair.postMessage(sha):window.PhiLinPhotos?.offline(sha);if(!packed)throw Error('missing bundled file');let buf=Uint8Array.from(atob(packed),c=>c.charCodeAt(0));let raw=await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();if(await sha256(raw)!==sha)throw Error('SHA-256 mismatch');return raw}
 async function notifyPair(p){try{if(window.webkit?.messageHandlers?.selectPair)await window.webkit.messageHandlers.selectPair.postMessage(p.id);else window.TuneCloud?.selectPair(p.id)}catch(e){}}
-async function openOffline(m,p){if(cloudBusy)return;if(!goodPairs(m).some(x=>x.id===p.id)){cs(tr('คู่ไฟล์ไม่ตรงกับรหัสรุ่น','Pair not linked to selected model'));return}const code=ecuCodeInput();if(code&&!exactECU(code,m)){cs(tr('รหัส ECU ไม่ตรงกัน','ECU code mismatch'));return}setBusy(true);try{cs(tr('กำลังเปิดคู่ไฟล์…','Opening bundled pair…'));let [bb,xx]=await Promise.all([offlineBytes(p.binSHA),offlineBytes(p.xdfSHA)]);let parsed=parse(new TextDecoder().decode(xx));if(!parsed.length||!parsed.some(t=>t.a+t.r*t.c*t.bits/8<=bb.byteLength))throw Error('Invalid XDF');resetDraft();bin=bb;stock=bb;tables=parsed;mode='current';activeModel=m;updateVehicleIdentity(m,'offline');flashLoaded=null;pairIdentity={id:p.id,ecu:m.ecuCode,binSHA:p.binSHA,xdfSHA:p.xdfSHA};options();await notifyPair(p);$('cloudModal').classList.add('hidden');$('offline').textContent=tr('คลังออฟไลน์ • ร่างเท่านั้น','Offline catalog • Draft only')}catch(e){cs(tr('เปิดคู่ไฟล์ออฟไลน์ไม่ได้','Cannot open bundled pair')+' • '+e.message)}finally{setBusy(false)}}
+async function openOffline(m,p){if(cloudBusy)return;if(!__BROWSE__&&__LIVE_CONNECTED__&&m.ecuCode!==decode64('__LIVE_CODE_B64__')){cs(tr('รุ่นนี้ไม่ตรงกับ ECU ที่เชื่อม','Model does not match connected ECU'));return}if(!goodPairs(m).some(x=>x.id===p.id)){cs(tr('คู่ไฟล์ไม่ตรงกับรหัสรุ่น','Pair not linked to selected model'));return}const code=ecuCodeInput();if(code&&!exactECU(code,m)){cs(tr('รหัส ECU ไม่ตรงกัน','ECU code mismatch'));return}setBusy(true);try{cs(tr('กำลังเปิดคู่ไฟล์…','Opening bundled pair…'));let [bb,xx]=await Promise.all([offlineBytes(p.binSHA),offlineBytes(p.xdfSHA)]);let parsed=parse(new TextDecoder().decode(xx));if(!parsed.length||!parsed.some(t=>t.a+t.r*t.c*t.bits/8<=bb.byteLength))throw Error('Invalid XDF');resetDraft();bin=bb;stock=bb;tables=parsed;mode='current';activeModel=m;updateVehicleIdentity(m,'offline');flashLoaded=null;pairIdentity={id:p.id,ecu:m.ecuCode,binSHA:p.binSHA,xdfSHA:p.xdfSHA};options();await notifyPair(p);$('cloudModal').classList.add('hidden');$('offline').textContent=tr('คลังออฟไลน์ • ร่างเท่านั้น','Offline catalog • Draft only')}catch(e){cs(tr('เปิดคู่ไฟล์ออฟไลน์ไม่ได้','Cannot open bundled pair')+' • '+e.message)}finally{setBusy(false)}}
 async function selectModel(m,auto=true){
  if(cloudBusy)return;
+ if(!__BROWSE__&&__LIVE_CONNECTED__&&m.ecuCode!==decode64('__LIVE_CODE_B64__')){cs(tr('รุ่นนี้ไม่ตรงกับ ECU ที่เชื่อม','Model does not match connected ECU'));return}
  const code=ecuCodeInput(),matches=ecuMatches(code);
  if(code&&!exactECU(code,m)){cs(tr('รหัส ECU ไม่ตรงกับรุ่นที่เลือก','ECU code does not match the selected model'));return}
  const pairs=goodPairs(m);if(!pairs.length)return selectCloudModel(m,auto);
@@ -2991,7 +3272,7 @@ function flashOpenPanel(fromDetail=false){
  flashOption('local',tr('ไฟล์ BIN บนเครื่อง','Local BIN file'));
  $('flashSource').value=loaded?'loaded':f?'cloud':'local';
  $('flashVehicle').textContent=m?m.name+' / '+m.ecuCode:tr('ยังไม่ได้เลือกรุ่นรถ • กลับไปเลือกในคลัง','No vehicle selected • Select a model in the library');
- $('flashProtocol').textContent=p?tr('ADV160 • โปรไฟล์คลัง 384 KiB\nขั้นตรวจไฟล์: เปิดใช้\nเขียนปกติ: รอทดสอบโปรโตคอลกับ ECU จริง\nSpeed Write: ยังไม่ยืนยันกับโปรไฟล์นี้\nRecovery และ ECU checksum: ยังไม่ยืนยัน','ADV160 • 384 KiB catalog profile\nFile preflight: enabled\nNormal write: actual ECU protocol test pending\nSpeed Write: not verified for this profile\nRecovery and ECU checksum: unverified'):tr('ยังไม่มีโปรไฟล์ที่ตรวจสอบได้สำหรับรหัสนี้','No reviewed profile for this ECU ID');
+ $('flashProtocol').textContent=p?tr('โปรไฟล์คลัง 384 KiB\nขั้นตรวจไฟล์: เปิดใช้\nเขียนปกติ: รอทดสอบโปรโตคอลกับ ECU จริง\nSpeed Write: ยังไม่ยืนยันกับโปรไฟล์นี้\nRecovery และ ECU checksum: ยังไม่ยืนยัน','384 KiB catalog profile\nFile preflight: enabled\nNormal write: actual ECU protocol test pending\nSpeed Write: not verified for this profile\nRecovery and ECU checksum: unverified'):tr('ยังไม่มีโปรไฟล์ที่ตรวจสอบได้สำหรับรหัสนี้','No reviewed profile for this ECU ID');
  flashSourceChange();
 }
 async function flashInspect(){
@@ -3094,29 +3375,23 @@ function setTuneLanguage(next){
  $('lock').textContent=tr('แก้ร่างเท่านั้น • ไม่แก้ BIN ไม่เขียน ECU • ยังไม่ยืนยัน Checksum หรือความถูกต้องของ XDF','Draft only • No BIN changes or ECU writes • Checksum and XDF accuracy unverified');
 }
 
-/* Initial real-time entry: open the last explicitly chosen map, or the
-   user's ADV160 catalog preview (Fuel 1); never assert ECU-ID validation.
-   The profile is a read-only analysis draft, not a live calibration write. */
+/* Live ECU identity gates the automatic selection. File editing remains draft only. */
 async function autoOpenRealTime(){
-  const last=decode64('__PROFILE_B64__'), remembered=modelCatalog.find(m=>goodPairs(m).some(p=>p.id===last));
-  if(remembered){
-    const p=goodPairs(remembered).find(p=>p.id===last);
-    await openOffline(remembered,p);
-    return;
+  const code=decode64('__LIVE_CODE_B64__'), connected=__LIVE_CONNECTED__, last=decode64('__PROFILE_B64__');
+  const matches=code?modelCatalog.filter(m=>m.ecuCode===code):[];
+  if(connected&&matches.length===1){
+    const m=matches[0],pairs=goodPairs(m);
+    $('ecuMatchInput').value=m.ecuCode;
+    const p=pairs.find(p=>p.id===last);
+    if(p){await openOffline(m,p);return}
+    openCloud();await selectModel(m,false);return
   }
-  const adv=modelCatalog.find(m=>m.id==='K0WM-TA1'&&m.ecuCode==='30400-K0WM-TA1');
-  if(adv){
-    const pairs=goodPairs(adv);
-    const fuel1=pairs.find(p=>/น้ำมัน-Fuel 1|Fuel 1|0x4437/i.test((p.mapName||'')+' '+p.id));
-    if(fuel1){
-      await openOffline(adv,fuel1);
-      $('offline').textContent=tr('ADV160 • โปรไฟล์คาดการณ์จากคลัง • รอ ECU ID จริง','ADV160 • assumed catalog profile • live ECU ID pending');
-      $('vehicleVerify').textContent=tr('เลือกโปรไฟล์ออฟไลน์อัตโนมัติ • ไม่ใช่การยืนยัน ECU','Auto-selected offline preview • ECU not verified');
-      return;
-    }
+  if(!connected&&last){
+    const m=modelCatalog.find(m=>goodPairs(m).some(p=>p.id===last));
+    if(m){await openOffline(m,goodPairs(m).find(p=>p.id===last));return}
   }
-  $('offline').textContent=tr('ยังจับคู่ไม่ได้ • เลือกรถเพื่อใช้ร่าง','No verified profile • choose vehicle for draft');
-  $('grid').textContent=tr('ไม่พบคู่ไฟล์อัตโนมัติ • กดเลือกรถ','No automatic catalog pair • select a vehicle');
+  $('offline').textContent=connected?(code?tr('ไม่พบรุ่นในคลัง','ECU not found in catalog'):tr('รอรหัส ECU จากรถ','Waiting for ECU ID')):tr('ยังไม่เชื่อมต่อรถ','Vehicle disconnected');
+  $('grid').textContent=connected?tr('ยังไม่มีคู่ไฟล์ตรง ECU • ไม่เลือกไฟล์แทน','No exact ECU pair • no substitute'):tr('เลือกไฟล์ในคลังเพื่อดูออฟไลน์','Choose files for offline review');
 }
 if(__AUTO_ADV__&&!__BROWSE__){autoADV()}
 else if(!__BROWSE__){autoOpenRealTime()}

@@ -523,7 +523,12 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             runHandle=try FileHandle(forWritingTo:url);try runHandle?.seekToEnd();runActive=true;loadRuns()
         } catch { runError=true;stopRun() }
     }
-    func stopRun() { try? runHandle?.close();runHandle=nil;runActive=false;loadRuns() }
+    func stopRun() {
+        let hasAFR = runActive && afrCells.values.contains(where:{$0.count>0})
+        try? runHandle?.close();runHandle=nil;runActive=false
+        if hasAFR { _ = try? saveAFRReport() }
+        loadRuns()
+    }
     func appendRun(_ x:[String:Double]) {
         guard runActive, let h=runHandle else{return}; if runCount>=100000 {stopRun();return}
         let fields=runKeys.map{key in x[key].map{String($0)} ?? ""}

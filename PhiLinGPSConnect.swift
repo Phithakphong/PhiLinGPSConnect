@@ -839,7 +839,7 @@ ScrollView {
                          AFRLabView(seat:seat,thai:thai,accent:accent,onSearch:{page=9},onHome:{page=0})
                      }.padding(.horizontal,8).padding(.bottom,14)
                  } else { otherPagesContent(l:l,speed:speed,status:status,labels:labels)
-                } } }.task(id: "\(page)-\(direct)") {
+                } }.task(id: "\(page)-\(direct)") {
                     guard !direct && (page == 4 || page == 12) else { return }
                     while !Task.isCancelled {
                         do { var req = URLRequest(url: URL(string:"http://192.168.4.1/api/live")!); req.timeoutInterval = 2; req.cachePolicy = .reloadIgnoringLocalCacheData

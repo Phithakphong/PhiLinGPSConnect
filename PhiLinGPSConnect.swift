@@ -297,14 +297,21 @@ struct AFRProfile: Codable, Identifiable {
     func label(_ k:Int)->String { rpmLabel(k/tps.count)+" RPM | TPS "+tpsLabel(k%tps.count) }
 }
 private func afrHint(_ c: AFRCell, _ target: Double?, _ thai: Bool) -> String {
-    if c.count == 0 { return thai ? "รอข้อมูล" : "No data" }
-    if c.count < 10 { return thai ? "เก็บข้อมูลเพิ่ม" : "More samples" }
-    guard let sd=c.deviation,sd<=0.5 else { return thai ? "ข้อมูลไม่นิ่ง" : "Unstable data" }
-    guard let target=target, let mean=c.mean else { return thai ? "ตั้งเป้าหมาย" : "Set target" }
-    let delta=mean-target
-    if delta > 0.2+1e-9 { return thai ? "ตรวจเพิ่มน้ำมัน?" : "Check richer?" }
-    if delta < -0.2-1e-9 { return thai ? "ตรวจลดน้ำมัน?" : "Check leaner?" }
-    return thai ? "ใกล้เป้าหมาย" : "Near target"
+    if c.count==0 {return thai ? "รอข้อมูล":"No data"}
+    return thai ? "O2 proxy • ต้องวัด Wideband":"O2 proxy • wideband required"
+}
+// Seat V2.11 legacy display scale is an uncalibrated O2 proxy.
+private func seatAFRProxy(_ flags:UInt8,_ rpm:Double,_ injectorRaw:Double,_ o2:UInt8)->Double? {
+    guard (flags & 7)==7,rpm>0,injectorRaw>0,o2<=51 else{return nil}
+    return ((20-Double(o2)*0.17857)*100).rounded()/100
+}
+private func normalizeGaugeAFR(_ x:inout [String:Double]) {
+    guard x["valid"]==1 else{x=[:];return}
+    if x["raw_calibration"]==1 {
+        let a=x["afr_estimate"];x["afr"]=nil;x["afr_proxy"]=nil
+        if let a=a,a.isFinite,(8...25).contains(a) {x["afr"]=a;x["afr_proxy"]=1;x["afr_verified"]=0}
+        x["isc"]=x["isc_raw21"];x["ign"]=nil;if x["trim_available"] != 1{x["trim"]=nil}
+    }
 }
 final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     static let service = CBUUID(string:"6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
@@ -727,7 +734,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         return 4
     }
     func phaseCell(_ k:Int,_ phase:Int)->AFRCell { phase==0 ? (afrCells[k] ?? AFRCell()) : (phaseCells[phase]?[k] ?? AFRCell()) }
-    func correction(_ k:Int)->Double? { guard !simActive else{return nil};let c=phaseCell(k,1);guard c.count>=10,let sd=c.deviation,sd<=0.5,let a=c.mean,let t=afrTargets[k],t>0 else{return nil};return 100*(a/t-1) }
+    func correction(_ k:Int)->Double? { nil } // No measured AFR source in these recordings.
 
     @Published var afrTargets: [Int: Double] = [:]
     @Published var comparison: [Double] = []
@@ -739,7 +746,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard state == "live", Date().timeIntervalSince(lastSample)<1, let est=values["afr"], let rpm=values["rpm"], let tps=values["tps_pct"], lastComparedSample != lastSample else { compareMessage=thai ? "รอเฟรม AFR ใหม่ที่ใช้ได้" : "Wait for a fresh valid AFR frame"; return }
         guard let ref=Double(raw.replacingOccurrences(of:",",with:".")), ref.isFinite, (8...25).contains(ref), comparison.count<10000 else { compareMessage=thai ? "กรอก AFR อ้างอิง 8–25 (สูงสุด 10,000 คู่)" : "Enter reference AFR 8–25 (max 10,000 pairs)"; return }
         do {
-            if compareURL == nil || !FileManager.default.fileExists(atPath:compareURL?.path ?? "") { let url=try runFolder().appendingPathComponent("afr_compare_"+UUID().uuidString+".csv");try Data("unix_ms,rpm,tps_pct,estimated_afr,reference_afr,error_est_minus_ref\n".utf8).write(to:url,options:.atomic);compareURL=url }
+            if compareURL == nil || !FileManager.default.fileExists(atPath:compareURL?.path ?? "") { let url=try runFolder().appendingPathComponent("afr_compare_"+UUID().uuidString+".csv");try Data("unix_ms,rpm,tps_pct,o2_proxy_uncalibrated,reference_afr,error_proxy_minus_ref\n".utf8).write(to:url,options:.atomic);compareURL=url }
             guard let url=compareURL else{return};let h=try FileHandle(forWritingTo:url);defer{try? h.close()};try h.seekToEnd();let err=est-ref
             try h.write(contentsOf:Data("\(Int64(Date().timeIntervalSince1970*1000)),\(rpm),\(tps),\(est),\(ref),\(err)\n".utf8));comparison.append(err);if liveProfileMatches, let key=afrProfile?.bin(rpm,tps) { var cell=afrCells[key] ?? AFRCell();cell.referenceCount+=1;cell.referenceSum+=ref;afrCells[key]=cell };lastComparedSample=lastSample;loadRuns();compareMessage=thai ? "บันทึกคู่เปรียบเทียบแล้ว" : "Comparison pair saved"
         } catch { compareMessage=thai ? "บันทึกไม่สำเร็จ" : "Save failed" }
@@ -768,7 +775,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func afrReports()->[URL] {((try? FileManager.default.contentsOfDirectory(at:afrReportFolder(),includingPropertiesForKeys:nil)) ?? []).filter{$0.pathExtension=="csv"}.sorted{$0.lastPathComponent>$1.lastPathComponent}}
     func saveAFRReport() throws -> URL {
         guard let p=afrProfile else {throw CocoaError(.fileWriteUnknown)}
-        let source=simActive ? "SIM":"LIVE_ESTIMATED"
+        let source=simActive ? "SIM":"LIVE_O2_PROXY_UNCALIBRATED"
         let u=try afrReportFolder().appendingPathComponent(source+"_AFR_"+String(Int(Date().timeIntervalSince1970))+"_"+UUID().uuidString.prefix(6)+".csv")
         var out="source,ecu,rpm,tps_pct,phase,n,mean_afr,sd,target,delta,steady_theoretical_pct,map_kpa,inj_ms,reference_afr,reference_n\n"
         func f(_ v:Double?)->String {v.map{String(format:"%.5f",$0)} ?? ""}
@@ -776,7 +783,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         for r in p.rpm.indices {for col in p.tps.indices {let k=r*p.tps.count+col
             for ph in 0..<5 {let c=phaseCell(k,ph);let target=afrTargets[k] ?? (simActive ? simPreviewTarget:nil)
                 var row:[String]=[source,p.ecuCode,f(p.rpm[r]),f(p.tps[col]),phases[ph],String(c.count)]
-                row += [f(c.mean),f(c.deviation),f(target),f(c.mean.flatMap{a in target.map{a-$0}})]
+                row += [f(c.mean),f(c.deviation),f(target),f(simActive ? c.mean.flatMap{a in target.map{a-$0}} : nil)]
                 row += [f(ph==1 ? correction(k):nil),f(c.mapCount>0 ? c.mapSum/Double(c.mapCount):nil)]
                 row += [f(c.injCount>0 ? c.injSum/Double(c.injCount):nil),f(c.referenceCount>0 ? c.referenceSum/Double(c.referenceCount):nil),String(c.referenceCount)]
                 out+=row.joined(separator:",")+"\n"
@@ -789,7 +796,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var runError = false
     @Published var runFiles: [URL] = []
     private var runHandle: FileHandle?
-    private var runKeys:[String] {simActive ? ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr","lat_c","isc","ign","bar_pct","peak_rpm","engage_rpm","elapsed","trip_km","fuel_pct","fuel_used_l","fuel_l_per_100km","fault_codes","scenario","simulated","valid","test","replay","source_elapsed","source_session"] : ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr"]}
+    private var runKeys:[String] {simActive ? ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr","lat_c","isc","ign","bar_pct","peak_rpm","engage_rpm","elapsed","trip_km","fuel_pct","fuel_used_l","fuel_l_per_100km","fault_codes","scenario","simulated","valid","test","replay","source_elapsed","source_session"] : ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr","afr_proxy"]}
     private func runFolder(_ simulation:Bool?=nil) throws -> URL {
         let folder = try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent((simulation ?? simActive) ? "PhiLinSimRuns":"PhiLinRuns",isDirectory:true)
         try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
@@ -852,11 +859,10 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             var result:[String:Double]=[:]
             if error==nil,(response as? HTTPURLResponse)?.statusCode==200,let data=data,data.count<=32768,let obj=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any] {
                 result=obj.compactMapValues{($0 as? NSNumber)?.doubleValue}
-                if result["valid"] != 1{result=[:]}
-                else if result["raw_calibration"]==1{result["afr"]=result["afr_estimate"];result["isc"]=result["isc_raw21"];result["ign"]=nil;if result["trim_available"] != 1{result["trim"]=nil}}
+                normalizeGaugeAFR(&result)
             }
             let snapshot=result
-            DispatchQueue.main.async{guard let self=self else{return};self.hybridBusy=false;guard self.state=="gauge",self.hybridEpoch==epoch else{return};self.values=self.gaugeNetwork() ? snapshot : [:]}
+            DispatchQueue.main.async{guard let self=self else{return};self.hybridBusy=false;guard self.state=="gauge",self.hybridEpoch==epoch else{return};self.values=self.gaugeNetwork() ? snapshot : [:];self.afrSamples.append(self.values["afr"]);if self.afrSamples.count>120{self.afrSamples.removeFirst()}}
         }.resume()
     }
     func scan() {
@@ -928,7 +934,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         if a[6]<=125{x["map_kpa"]=Double(a[6])};x["coolant_c"]=Double(a[7])-40;x["lat_c"]=Double(a[8])-40
         if a[9]>=60 && a[9]<=180{x["charging_v"]=Double(a[9])/10}
         if rpm>0{x["inj_ms"]=inj/250;if a[1]&2 != 0{x["trim"]=(Double(a[15])/128-1)*100;if a[14]<=51{x["o2_v"]=Double(a[14])*2.5/128}}}
-        // No verified wideband AFR in this 20-byte K-Line snapshot. Preserve O2 voltage only.
+        if let proxy=seatAFRProxy(a[1],rpm,inj,a[14]) {x["afr"]=proxy;x["afr_proxy"]=1;x["afr_verified"]=0}
         values=x;state="live";if newSample { sampleAFR(x); appendRun(x) }
     }
     func label(_ thai:Bool)->String { switch state { case "sim":return thai ? "SIM • รถจำลอง":"SIM • Simulated vehicle";case "scan":return thai ? "เลือกกล่องใต้เบาะ":"Select seat module";case "connecting":return thai ? "กำลังเชื่อมต่อ":"Connecting";case "live":return thai ? "BLE • ECU เชื่อมต่อ":"BLE • ECU live";case "gauge":return gaugeNetwork() ? (thai ? "เกจเป็นหลัก • ผ่าน Wi-Fi":"Gauge priority • Via Wi-Fi") : (thai ? "เกจเป็นหลัก • เชื่อม Wi-Fi PhiLin":"Gauge priority • Join PhiLin Wi-Fi");case "priority":return thai ? "อุปกรณ์อื่นได้รับสิทธิ์ • รอเชื่อมต่อ":"Another device has priority • Waiting";case "waiting":return thai ? "BLE • รอข้อมูล ECU":"BLE • Waiting ECU";case "unsupported":return thai ? "ต้องอัปเดตกล่อง V2.0":"Seat V2.0 required";case "bluetooth":return thai ? "เปิด Bluetooth และอนุญาตสิทธิ์":"Enable Bluetooth and permission";default:return thai ? "ยังไม่เชื่อมต่อ":"Disconnected"} }
@@ -1068,7 +1074,7 @@ ScrollView {
                         if page == 9 || page == 10 { ECULibraryView(thai: thai, theme: appTheme, onProfile: { p in seat.setAFRProfile(p); page=11 }) }
                         if page == 5 && direct {
                             Text(seat.label(thai)).foregroundColor(accent)
-                            Text(seat.simActive && seat.simScenario>=6 ? tr("เล่น Log เดิม • AFR เป็นค่าประมาณ","Recorded replay • AFR is estimated"):tr("ค่าทดลอง • AFR* ไม่ใช่ค่าที่วัดจริง","Experimental • AFR* is not measured")).font(.caption)
+                            Text(seat.simActive && seat.simScenario>=6 ? tr("เล่น Log เดิม • AFR เป็นค่าประมาณ","Recorded replay • AFR is estimated"):tr("AFR* เป็น O2 proxy • ไม่ใช่ AFR ที่วัดจริง","AFR* is an O2 proxy • not measured AFR")).font(.caption)
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())]) { ForEach(seat.simActive ? ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr","lat_c","isc","ign","bar_pct","peak_rpm","engage_rpm","elapsed","trip_km","fuel_pct","fuel_used_l","fuel_l_per_100km","fault_codes","scenario"] : ["rpm","speed_kmh","tps_pct","map_kpa","coolant_c","charging_v","inj_ms","o2_v","trim","afr"],id:\.self) { k in tile(["rpm":"RPM","speed_kmh":tr("ความเร็ว* (km/h)","Speed* (km/h)"),"tps_pct":"TPS* (%)","map_kpa":"MAP* (kPa)","coolant_c":tr("น้ำหล่อเย็น* (°C)","Coolant* (°C)"),"charging_v":tr("แรงดัน* (V)","Voltage* (V)"),"inj_ms":"INJ* (ms)","o2_v":"O2* (V)","trim":"TRIM* (%)","afr":"AFR*"][k] ?? k, value(seat.values[k],"")) } }
                         }
                         if page == 6 && direct {
@@ -1099,6 +1105,7 @@ ScrollView {
                          if !tuneFocused { HStack(spacing: 12) {
                              Button { page = 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }
                              Spacer()
+                             if page==8 { Text((seat.simActive ? "SIM AFR: " : "AFR* O2: ")+(seat.values["afr"].map{String(format:"%.2f",$0)} ?? "--")).monospacedDigit().foregroundColor(.orange) }
                              Button("TH/EN") { thai.toggle() }
                          }.font(.caption.bold()).foregroundColor(accent).padding(.horizontal, 10).padding(.vertical, 5).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.28))).cornerRadius(12).padding(.horizontal,8) }
                          PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,theme:appTheme,profileID:seat.afrProfile?.id ?? "",liveCode:seat.livePartCode,liveConnected:direct && !seat.simActive,onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on},onExit:{tuneFocused=false;page=0}).id("tune-\(page)-\(seat.simActive)-\(direct)-\(seat.verifiedECMID)").frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -1125,7 +1132,7 @@ ScrollView {
                             guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
                             let obj = try JSONSerialization.jsonObject(with:bytes) as? [String:Any] ?? [:]
                             var values = obj.compactMapValues { ($0 as? NSNumber)?.doubleValue }
-                            if values["valid"] != 1 { values = [:] } else if values["raw_calibration"] == 1 { values["afr"] = values["afr_estimate"]; values["isc"] = values["isc_raw21"]; values["ign"] = nil; if values["trim_available"] != 1 { values["trim"] = nil } }
+                            normalizeGaugeAFR(&values)
                             if !Task.isCancelled { live = values }
                         } catch { if !Task.isCancelled { live = [:] } }
                         try? await Task.sleep(nanoseconds: 400_000_000)
@@ -1702,9 +1709,7 @@ struct NativeDash: View {
                 }
                 func val(_ k:String)->String {
                     guard data["valid"] == 1 else {return "--"}
-                    // Raw narrowband O2 is not a validated AFR source.
-                    if k=="afr" && data["raw_calibration"] == 1 {return "--"}
-                    if k=="afr" && data["afr_verified"] != 1 && data["raw_calibration"] == 1 {return "--"}
+                    if k=="afr" && data["raw_calibration"] == 1 && data["afr_proxy"] != 1 {return "--"}
                     guard let v=data[k],v.isFinite else {return "--"}
                     if k=="afr" && (v<=0 || v>30) {return "--"}
                     let digits = ["o2_v"].contains(k) ? 3 : (["afr","charging_v","ign","trim","inj_ms","elapsed","bv","trip_km"].contains(k) ? 1 : 0)
@@ -1713,10 +1718,11 @@ struct NativeDash: View {
                 func tile(_ slot:Int,_ x:Double,_ y:Double,_ width:Double,_ height:Double) {
                     let r=CGRect(x:x,y:y,width:width,height:height)
                     let metric=key(slot)
-                    let caption=PhiLinDashMetric.all.first(where:{$0.key==metric})?.title(thai) ?? metric
+                    let caption=metric=="afr" && data["afr_proxy"]==1 ? "AFR* O2" : (PhiLinDashMetric.all.first(where:{$0.key==metric})?.title(thai) ?? metric)
                     c.stroke(Path(roundedRect:r,cornerRadius:7),with:.color(colors[slot%6].opacity(0.70)),lineWidth:1)
                     txt(caption,x+width/2,y+height*0.23,9,colors[slot%6])
                     txt(val(metric),x+width/2,y+height*0.65,19)
+                    if metric=="afr" && data["afr_proxy"]==1 {txt(thai ? "ตัวแทนจาก O2":"O2 proxy",x+width/2,y+height*0.89,7,.orange)}
                     if metric=="afr" && val(metric)=="--" {
                         txt(data["valid"] == 1 ? (thai ? "ไม่มี AFR ยืนยัน":"AFR UNVERIFIED") : (thai ? "รอ ECU":"WAIT ECU"),x+width/2,y+height*0.89,7,.orange)
                     }
@@ -2252,7 +2258,7 @@ private struct AFRGraphView: View {
     let thai: Bool; let accent: Color
     var body: some View {
         VStack(alignment:.leading) {
-            Text(thai ? "กราฟ AFR ประมาณ • เฟรมล่าสุด 120 จุด" : "Estimated AFR • last 120 frames").foregroundColor(accent)
+            Text(thai ? "กราฟ AFR* • O2 proxy / SIM • 120 จุด" : "AFR* • O2 proxy / SIM • last 120 points").foregroundColor(accent)
             Text(seat.values["afr"].map{String(format:"%.2f",$0)} ?? "--").font(.title2.monospacedDigit())
             Canvas { ctx,size in
                 let a=seat.afrSamples; let w=max(1,size.width-42); let h=max(1,size.height-12)
@@ -2261,7 +2267,7 @@ private struct AFRGraphView: View {
                 for (i,v) in a.enumerated(){guard let v=v else{active=false;continue};let point=CGPoint(x:36+w*Double(i)/119,y:6+h*(20-min(20,max(10,v)))/10);if active{path.addLine(to:point)}else{path.move(to:point)};active=true}
                 ctx.stroke(path,with:.color(accent),lineWidth:2)
             }.frame(height:160)
-            Text(thai ? "ช่องว่าง = ไม่มีค่า • ไม่ใช่ Wideband" : "Gaps = unavailable • Not wideband").font(.caption)
+            Text(thai ? "ช่องว่าง = รอเฟรมใหม่ • O2 proxy ไม่ใช่ AFR ที่วัด" : "Gaps = waiting for data • O2 proxy is not measured AFR").font(.caption)
         }
     }
 }
@@ -2351,8 +2357,8 @@ private struct AFRLabView: View {
         VStack(alignment:.leading,spacing:8) {
             Text(tr("วิเคราะห์ช่องที่เลือก","Selected cell analysis")).font(.headline).foregroundColor(accent)
             Text(binLabel(key)).font(.subheadline)
-            Text(tr("AFR เฉลี่ย (ประมาณ): ","Mean AFR (estimated): ")+number(c.mean)+"  |  "+tr("เฟรม: ","Frames: ")+String(c.count)).monospacedDigit()
-            Text(tr("เป้าหมาย: ","Target: ")+number(target)+"  |  Δ "+number(c.mean.flatMap{m in target.map{m-$0}})).monospacedDigit()
+            Text(tr("AFR* เฉลี่ย (O2 proxy / SIM): ","Mean AFR* (O2 proxy / SIM): ")+number(c.mean)+"  |  "+tr("เฟรม: ","Frames: ")+String(c.count)).monospacedDigit()
+            Text(tr("เป้าหมาย: ","Target: ")+number(target)+"  |  Δ "+number(seat.simActive ? c.mean.flatMap{m in target.map{m-$0}} : nil)).monospacedDigit()
             HStack { TextField(tr("ตั้ง AFR เป้าหมายช่องนี้","Set cell AFR target"),text:$targetInput).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).focused($targetFocused);Button(tr("บันทึก","Save")){saveTarget(key)}.buttonStyle(.bordered);Button(tr("ล้าง","Clear")){for k in (rangeKeys.isEmpty ? Set([key]):rangeKeys) {seat.afrTargets.removeValue(forKey:k)};targetInput="";targetError=false;targetFocused=false}.buttonStyle(.bordered) }
             if targetError {Text(tr("กรอกตัวเลข 8–25 (ช่วงรับค่า ไม่ใช่ช่วงแนะนำ)","Enter 8–25 (input range, not a recommendation)")).font(.caption).foregroundColor(.yellow)}
             let steady=seat.phaseCell(key,1)
@@ -2364,7 +2370,7 @@ private struct AFRLabView: View {
             Text("MAP*: "+number(c.mapCount>0 ? c.mapSum/Double(c.mapCount):nil)+" kPa | INJ*: "+number(c.injCount>0 ? c.injSum/Double(c.injCount):nil)+" ms").font(.caption)
             Text(tr("ไฟจุดระเบิด: ต้องมีข้อมูลองศาไฟ แรงบิด และการน็อก","Ignition: requires timing, torque and knock data")).foregroundColor(.yellow)
             Text(tr("Wideband กรอกมือ: ","Manual wideband: ")+number(c.referenceCount>0 ? c.referenceSum/Double(c.referenceCount):nil)+" ("+String(c.referenceCount)+")").font(.caption)
-            Text(tr("คำแนะนำเป็นเพียงจุดตรวจสอบจาก AFR ประมาณเทียบเป้าหมายที่คุณกำหนด ไม่ใช่คำสั่งจูน ต้องยืนยันด้วย Wideband ก่อนปรับจริง","Hints only compare estimated AFR with your target. Verify with wideband before tuning; no ECU adjustment is commanded.")).font(.caption).foregroundColor(.secondary)
+            Text(tr("O2 proxy ใช้ดูแนวโน้มเท่านั้น ไม่ใช้คำนวณเพิ่มลดน้ำมัน ต้องวัดด้วย Wideband ก่อนจูน","O2 proxy is for trends only; fuel corrections require measured wideband AFR.")).font(.caption).foregroundColor(.secondary)
         }.padding(10).frame(maxWidth:.infinity,alignment:.leading).overlay(RoundedRectangle(cornerRadius:8).stroke(accent.opacity(0.65)))
     }
     func selectProfile(_ p:AFRProfile) { seat.setAFRProfile(p);selectedKey=nil;targetInput="";targetError=false;offset = .zero;mapChoice=0 }
@@ -2518,7 +2524,7 @@ private struct AFRLabView: View {
             if let p=seat.afrProfile {
                 compactControls(p)
                 table(p)
-                HStack(spacing:8){Text(tr("ช่องว่างรอ AFR • ใช้แกนน้ำมัน RPM/TPS • ยืนยัน Wideband","Empty cells await AFR • shared fuel RPM/TPS axes • verify wideband")).foregroundColor(.orange);Spacer();Text(tr("ส้ม ↑","Orange ↑")).foregroundColor(.orange);Text(tr("ฟ้า ↓","Cyan ↓")).foregroundColor(.cyan);Text(tr("เขียว ≈","Green ≈")).foregroundColor(.green);Text(tr("เทา —","Gray —")).foregroundColor(.gray)}.font(.caption2).lineLimit(1)
+                HStack(spacing:8){Text(tr("AFR* O2 proxy • แกนน้ำมัน RPM/TPS • ไม่ใช้จูนจริง","AFR* O2 proxy • shared RPM/TPS axes • not for tuning")).foregroundColor(.orange);Spacer();Text(tr("ส้ม ↑","Orange ↑")).foregroundColor(.orange);Text(tr("ฟ้า ↓","Cyan ↓")).foregroundColor(.cyan);Text(tr("เขียว ≈","Green ≈")).foregroundColor(.green);Text(tr("เทา —","Gray —")).foregroundColor(.gray)}.font(.caption2).lineLimit(1)
                 if !reportStatus.isEmpty {Text(reportStatus).font(.caption2).lineLimit(1)}
             } else {
                 Text(tr("รอรหัส ECU หรือค้นหารถ","Waiting for ECU ID or choose vehicle")).foregroundColor(.yellow)

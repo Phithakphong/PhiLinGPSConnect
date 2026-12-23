@@ -47,6 +47,7 @@ jobs:
           node tests/ecu-identity.test.js /tmp/philin-tune-studio.js
           node tests/compact-map.test.js /tmp/philin-tune-studio.js
           node tests/interaction.test.js /tmp/philin-tune-studio.js
+          node tests/surface.test.js /tmp/philin-tune-studio.js
           node -e 'const fs=require("fs");const s=fs.readFileSync("/tmp/philin-tune-studio.js","utf8");for(const x of ["function updateLiveTuneGate","liveTuneChecks","RAM-write protocol","write disabled"]){if(!s.includes(x))throw Error("Live Tune step-1 safety/readiness marker missing: "+x)};console.log("Live Tune step 1: read-only readiness verified")'
           node -e 'const fs=require("fs");const s=fs.readFileSync("/tmp/philin-tune-studio.js","utf8");if(s.includes("\u0027[value=\u0027+id+\u0027]\u0027"))throw Error("Unquoted option selector will crash the vehicle picker");for(const k of ["graphCanvas","modelPick","function setTuneLanguage"])if(!s.includes(k))throw Error("Required TUNE STUDIO component missing: "+k);console.log("Vehicle picker and graph selector regression checks passed")'
 

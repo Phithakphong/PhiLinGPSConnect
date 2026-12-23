@@ -2433,7 +2433,20 @@ body{width:100%;max-width:none!important}
 #pairChoices button{display:block;white-space:pre-wrap!important;overflow-wrap:anywhere;text-align:left;line-height:1.5;padding:9px 11px}
 .vehicleCard.exactMatch{border-color:var(--phi-accent)!important}
 @media(max-height:450px){#ecuMatchRow{padding:3px 5px}#ecuMatchLabel{font-size:10px}}
-</style></head><body><header><strong>PhiLinapp / TUNE STUDIO</strong><button id="flashOpen"></button><button id="lambdaOpen">AFR / λ</button><span id="offline"></span><button id="modelPick"></button></header><div id="vehicleIdentity" class="unselected" role="status"><strong id="vehicleTitle"></strong><span id="vehicleMeta"></span><span id="vehicleVerify"></span></div><div id="modelRow" class="row"><button id="activeModel"></button><button id="openCloud"></button></div>
+
+/* STEP 1: informational Live Tune readiness panel. No ECU write transport. */
+#liveTuneGate{flex:none;max-height:42vh;overflow:auto;background:linear-gradient(120deg,#142938,#101f2d);border:1px solid #3c6759;border-radius:11px;padding:5px 9px;color:#d6e7e4}
+#liveTuneGate summary{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11px;font-weight:800;color:var(--phi-accent);min-height:22px;list-style-position:inside}
+#liveTuneGate summary::marker{font-size:10px}
+#liveTuneStatus{font-weight:700;color:#f2cc91;margin-left:auto;max-width:55%;text-align:right}
+#liveTuneChecks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;margin-top:6px}
+.liveCheck{border-radius:8px;border:1px solid #38534b;background:#1c2b39;padding:6px;min-width:0}
+.liveCheck strong,.liveCheck span{display:block;font-size:10px;overflow-wrap:anywhere}
+.liveCheck strong{color:#ecf9f2}
+.liveCheck span{color:#e0c88d;margin-top:3px}
+#liveTuneNote{font-size:10px;color:#bcd4c7;white-space:normal;line-height:1.4;margin-top:7px}
+@media(max-height:460px){#liveTuneGate{padding:3px 7px;max-height:44vh}#liveTuneChecks{gap:4px}.liveCheck{padding:4px}#liveTuneGate summary{min-height:19px}}
+</style></head><body><header><strong>PhiLinapp / TUNE STUDIO</strong><button id="flashOpen"></button><button id="lambdaOpen">AFR / λ</button><span id="offline"></span><button id="modelPick"></button></header><div id="vehicleIdentity" class="unselected" role="status"><strong id="vehicleTitle"></strong><span id="vehicleMeta"></span><span id="vehicleVerify"></span></div><details id="liveTuneGate" aria-label="Live Tune readiness"><summary><span id="liveTuneTitle">Live Tune</span><span id="liveTuneStatus"></span></summary><div id="liveTuneChecks" role="list"></div><p id="liveTuneNote"></p></details><div id="modelRow" class="row"><button id="activeModel"></button><button id="openCloud"></button></div>
 <details id="filePanel" open><summary id="files"></summary><div class="inputs"><label><span id="l1"></span><input id="bin" type="file"></label><label><span id="l2"></span><input id="stock" type="file"></label><label><span id="l3"></span><input id="xdf" type="file"></label></div><p id="notice"></p></details>
 <div class="row" id="mapHeader"><select id="tables"></select><select id="viewMode" aria-label="Map view"><option value="table">ตาราง</option><option value="2d">กราฟ 2D</option><option value="3d">กราฟ 3D</option></select><button id="current"></button><button id="reference"></button><button id="delta"></button></div>
 <div class="row" id="editorBar"><select id="gesturePick" aria-label="Gesture mode"><option value="pan">เลื่อน</option><option value="select">เลือกช่อง</option><option value="zoom">ซูม</option></select><button id="fitGrid"></button><button id="mapTools"></button><button id="saveDraft"></button><button id="undoDraft"></button><button id="moreEdit"></button></div>
@@ -2445,14 +2458,40 @@ const words={sub:tr('วิเคราะห์ตารางออฟไล�
 let bin=null,stock=null,tables=[],mode='current',chosen=new Set(),scale=1,pan=false;
 let edits=new Map(),history=[],pairIdentity=null;
 
+
+/* Live Tune capability gates — informational only, never write ECU or RAM. */
+function updateLiveTuneGate(model){
+ $('liveTuneTitle').textContent=tr('Live Tune • ตรวจความพร้อม','Live Tune • readiness');
+ $('liveTuneStatus').textContent=tr('ยังไม่เปิดใช้งาน','Not enabled');
+ const checks=[
+   [tr('รหัส ECU','ECU identity'),model
+       ?tr('ทราบจากคลัง: ','Catalog ID: ')+(model.ecuCode||model.id||'—')+tr(' • ยังไม่อ่านยืนยันจากรถ',' • not verified from vehicle')
+       :tr('ยังไม่ได้เลือกรถ','Vehicle not selected')],
+   [tr('การสื่อสาร ECU','ECU communication'),
+       tr('ต้องยืนยันเฟรมตอบกลับจริงและข้อมูลเซนเซอร์สด','Requires verified ECU replies and live sensors')],
+   [tr('เขียนตารางลง RAM','RAM calibration access'),
+       tr('ไม่พบโปรโตคอลที่ยืนยันสำหรับ ECU นี้ • ปิดคำสั่งเขียน','No verified ECU RAM-write protocol • write disabled')],
+   [tr('ตรวจ AFR จริง','Real AFR reference'),
+       tr('ต้องมี Wideband ที่สอบเทียบแล้วก่อนจูนจริง','Calibrated wideband needed before actual tuning')]
+ ];
+ const list=$('liveTuneChecks');list.replaceChildren();
+ for(const [label,detail] of checks){
+    const card=document.createElement('div');card.className='liveCheck';card.setAttribute('role','listitem');
+    const title=document.createElement('strong'),value=document.createElement('span');
+    title.textContent=label;value.textContent=detail;card.append(title,value);list.append(card);
+ }
+ $('liveTuneNote').textContent=tr('โหมดนี้ใช้ตรวจความพร้อมเท่านั้น • ปรับตารางได้เป็นร่าง ไม่ส่งคำสั่งเขียน ECU หรือ Flash • ยังไม่มีจูนสดบน K0WM-TA1','Readiness review only • editing stays in draft; no ECU RAM/flash writes • live tuning of K0WM-TA1 is not verified.');
+}
+
 let activeIdentitySource='offline';
 function updateVehicleIdentity(m,source='offline'){
  if(m)activeIdentitySource=source;
  const root=$('vehicleIdentity');root.classList.toggle('unselected',!m);
- if(!m){$('vehicleTitle').textContent=tr('ยังไม่เลือกรถ','No vehicle selected');$('vehicleMeta').textContent=tr('เลือกคู่ BIN/XDF ก่อนสร้างร่าง','Choose a BIN/XDF pair');$('vehicleVerify').textContent='';return}
+ if(!m){$('vehicleTitle').textContent=tr('ยังไม่เลือกรถ','No vehicle selected');$('vehicleMeta').textContent=tr('เลือกคู่ BIN/XDF ก่อนสร้างร่าง','Choose a BIN/XDF pair');$('vehicleVerify').textContent='';updateLiveTuneGate(null);return}
  $('vehicleTitle').textContent=m.name||m.id||tr('ไม่ทราบรุ่น','Unknown model');
  $('vehicleMeta').textContent='ID: '+(m.id||'—')+'   •   ECU: '+(m.ecuCode||'—');
  $('vehicleVerify').textContent=source==='sim'?tr('จำลอง • ไม่ใช่ ECU สด','SIM • Not live ECU'):source==='local'?tr('ไฟล์จากเครื่อง • ตรวจรหัสเอง','Local files • Verify ID'):tr('จากคลัง • ตรวจรหัสจริง','Catalog only • Verify ECU ID');
+ updateLiveTuneGate(m);
 }
 updateVehicleIdentity(null);
 $('vehicleIdentity').onclick=()=>{if(!(__AUTO_ADV__&&!__BROWSE__))openCloud()};

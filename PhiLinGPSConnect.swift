@@ -309,6 +309,7 @@ private func afrHint(_ c: AFRCell, _ target: Double?, _ thai: Bool) -> String {
 final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CBPeripheralDelegate {
     static let service = CBUUID(string:"6E400001-B5A3-F393-E0A9-E50E24DCCA9E")
     static let snapshot = CBUUID(string:"6E400004-B5A3-F393-E0A9-E50E24DCCA9E")
+    static let ecmIdentity = CBUUID(string:"6E400005-B5A3-F393-E0A9-E50E24DCCA9E")
 
     static let monitorUUID=CBUUID(string:"6E400003-B5A3-F393-E0A9-E50E24DCCA9E")
     static let commandUUID=CBUUID(string:"6E400002-B5A3-F393-E0A9-E50E24DCCA9E")
@@ -405,6 +406,9 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     @Published var values: [String:Double] = [:]
     @Published var devices: [CBPeripheral] = []
     @Published var version = "--"
+    @Published var verifiedECMID = ""
+    private var ecmIDChar:CBCharacteristic?
+    private var lastECMIDCheck = Date.distantPast
     @Published var samples: [Double] = []
     @Published var afrProfile: AFRProfile?
     func setAFRProfile(_ p: AFRProfile) {
@@ -588,7 +592,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     private func startScan() { guard enabled, peer == nil else { return }; state = "scan"; central?.scanForPeripherals(withServices:[Self.service],options:nil) }
     func choose(_ p: CBPeripheral) { retries=0; connect(p) }
     private func connect(_ p:CBPeripheral) { central?.stopScan(); devices=[]; peer=p;state="connecting";p.delegate=self;central?.connect(p,options:nil);let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+12){[weak self] in guard let self=self,self.enabled,self.attempt==stamp,self.state=="connecting",self.peer?.identifier==p.identifier else{return};self.central?.cancelPeripheralConnection(p)} }
-    func stop() { let wasSim=simActive;simTimer?.invalidate();simTimer=nil;simPaused=false;resetMonitorLink();hybridEpoch=UUID();afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; state="off"; lastSequence=nil;if wasSim {clearAFR();afrProfile=profileBeforeSim;profileBeforeSim=nil;samples=[];loadRuns()} }
+    func stop() { let wasSim=simActive;simTimer?.invalidate();simTimer=nil;simPaused=false;resetMonitorLink();hybridEpoch=UUID();afrSamples=[]; phasePrevious=nil;steadySince=nil; stopRun(); enabled=false; timer?.invalidate(); timer=nil; central?.stopScan(); if let p=peer { central?.cancelPeripheralConnection(p) }; peer=nil; characteristic=nil; pending=false; values=[:]; devices=[]; version="--"; verifiedECMID="";ecmIDChar=nil;state="off"; lastSequence=nil;if wasSim {clearAFR();afrProfile=profileBeforeSim;profileBeforeSim=nil;samples=[];loadRuns()} }
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         guard !simActive else{return}
         if central.state == .poweredOn { startScan() } else { resetMonitorLink();stopRun();values=[:]; state=enabled ? "bluetooth":"off"; timer?.invalidate(); timer=nil; peer=nil; characteristic=nil; pending=false; lastSequence=nil }
@@ -600,11 +604,14 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
     func centralManager(_ central:CBCentralManager,didConnect peripheral:CBPeripheral) { guard enabled, peer?.identifier==peripheral.identifier else { central.cancelPeripheralConnection(peripheral);return }; peripheral.delegate=self; peripheral.discoverServices([Self.service]) }
     func centralManager(_ central:CBCentralManager,didFailToConnect peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
     func centralManager(_ central:CBCentralManager,didDisconnectPeripheral peripheral:CBPeripheral,error:Error?) { lost(peripheral) }
-    private func lost(_ p:CBPeripheral) { guard peer?.identifier==p.identifier else { return };afrSamples=[];phasePrevious=nil;steadySince=nil;resetMonitorLink();hybridEpoch=UUID(); stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
-    func peripheral(_ peripheral:CBPeripheral,didDiscoverServices error:Error?) { guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let service=peripheral.services?.first(where:{$0.uuid==Self.service}) else { state="unsupported";return }; peripheral.discoverCharacteristics([Self.snapshot,Self.monitorUUID,Self.commandUUID],for:service) }
+    private func lost(_ p:CBPeripheral) { guard peer?.identifier==p.identifier else { return };afrSamples=[];phasePrevious=nil;steadySince=nil;resetMonitorLink();hybridEpoch=UUID(); stopRun(); timer?.invalidate();timer=nil;characteristic=nil;pending=false;values=[:];version="--";verifiedECMID="";ecmIDChar=nil;lastSequence=nil;peer=nil; if enabled && retries<3 { retries+=1; state="connecting";let stamp=UUID();attempt=stamp;DispatchQueue.main.asyncAfter(deadline:.now()+2){[weak self] in guard let self=self,self.enabled,self.peer==nil,self.attempt==stamp else{return};self.connect(p)} } else if enabled {startScan()} else {state="off"} }
+    func peripheral(_ peripheral:CBPeripheral,didDiscoverServices error:Error?) { guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let service=peripheral.services?.first(where:{$0.uuid==Self.service}) else { state="unsupported";return }; peripheral.discoverCharacteristics([Self.snapshot,Self.monitorUUID,Self.commandUUID,Self.ecmIdentity],for:service) }
     func peripheral(_ peripheral:CBPeripheral,didDiscoverCharacteristicsFor service:CBService,error:Error?) {
         guard peer?.identifier==peripheral.identifier else{return}; guard error==nil,let c=service.characteristics?.first(where:{$0.uuid==Self.snapshot && $0.properties.contains(.read)}) else { state="unsupported";return }
-        monitorChar=service.characteristics?.first(where:{$0.uuid==Self.monitorUUID && $0.properties.contains(.notify)});commandChar=service.characteristics?.first(where:{$0.uuid==Self.commandUUID});configureMonitor()
+        monitorChar=service.characteristics?.first(where:{$0.uuid==Self.monitorUUID && $0.properties.contains(.notify)});
+        commandChar=service.characteristics?.first(where:{$0.uuid==Self.commandUUID});
+        ecmIDChar=service.characteristics?.first(where:{$0.uuid==Self.ecmIdentity && $0.properties.contains(.read)});
+        verifiedECMID="";lastECMIDCheck = .distantPast;configureMonitor()
         characteristic=c; retries=0; state="waiting"; lastReply=Date();lastSequence=nil;timer?.invalidate()
         timer=Timer.scheduledTimer(withTimeInterval:0.4,repeats:true){[weak self] _ in self?.tick()};tick()
     }
@@ -612,10 +619,22 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
         guard let p=peer,let c=characteristic else{return}
         if Date().timeIntervalSince(lastReply)>3 { values=[:];state="waiting";central?.cancelPeripheralConnection(p);return }
         if state != "gauge" && state != "priority" && Date().timeIntervalSince(lastSample)>2 { afrSamples=[];values=[:];state="waiting" };if state=="gauge"{pollHybridGauge()}
-        if !pending { pending=true;p.readValue(for:c) }
+        if !pending {
+            if let ecm=ecmIDChar, Date().timeIntervalSince(lastECMIDCheck)>=8 {
+                lastECMIDCheck=Date();p.readValue(for:ecm)
+            } else {pending=true;p.readValue(for:c)}
+        }
     }
     func peripheral(_ peripheral:CBPeripheral,didUpdateValueFor characteristic:CBCharacteristic,error:Error?) {
-        guard peer?.identifier==peripheral.identifier else{return};if characteristic.uuid==Self.monitorUUID {if error==nil,let d=characteristic.value{monitorAppend(d)};return};guard characteristic.uuid==Self.snapshot else{return};pending=false
+        guard peer?.identifier==peripheral.identifier else{return}
+        if characteristic.uuid==Self.monitorUUID {if error==nil,let d=characteristic.value{monitorAppend(d)};return}
+        if characteristic.uuid==Self.ecmIdentity {
+            if error==nil, let d=characteristic.value,let id=String(data:d,encoding:.ascii)?.uppercased(),
+               id.count==10,id.allSatisfy({$0.isHexDigit}) {verifiedECMID=id}
+            else if let d=characteristic.value, String(data:d,encoding:.ascii)=="WAIT" {verifiedECMID=""}
+            return
+        }
+        guard characteristic.uuid==Self.snapshot else{return};pending=false
         guard error==nil,let d=characteristic.value,d.count==20 else{afrSamples=[];values=[:];state="waiting";return};let a=Array(d);guard a[0]==0xA6 else{afrSamples=[];values=[:];state="unsupported";return}
         lastReply=Date();let seq=Int(a[18])*256+Int(a[19]);let v=Int(a[16])*256+Int(a[17]);version="\(v/100).\(v%100)";monitorVersion=v
         if v>=202 && a[1]&0xC0 != 0 {
@@ -733,7 +752,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                                 ForEach(seat.devices,id:\.identifier) { device in Button { seat.choose(device) } label: { Text((device.name ?? "ADV_SEAT") + " • " + String(device.identifier.uuidString.suffix(6))) } }
                                 if direct && !seat.simActive {
                                     Text("Seat V"+seat.version).font(.caption)
-                                    Text(tr("ECU ID จากรถ: ยังไม่ได้รับรหัสที่ตรวจสอบได้","Live ECU ID: no validated identification received"))
+                                    Text(seat.verifiedECMID.isEmpty ? tr("ECM-ID จากรถ: รอข้อมูลยืนยัน","Live ECM-ID: awaiting verified reply") : ("ECM-ID: "+seat.verifiedECMID+" • "+tr("อ่านยืนยันจาก ECU","ECU response validated")))
                                         .font(.caption2).foregroundColor(.orange)
                                     Text(tr("โปรไฟล์ในคลัง (ไม่ยืนยันกับรถ): ","Offline catalog profile (unverified): ")+seat.offlineVehicleIdentity)
                                         .font(.caption2).foregroundColor(.secondary).lineLimit(1)

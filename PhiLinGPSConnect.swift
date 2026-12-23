@@ -718,6 +718,7 @@ VStack(alignment:.leading,spacing:8) {
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
                             LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(16, tr("Serial Monitor ใต้เบาะ","Seat Serial Monitor"), "", "terminal", .green); menuCard(15, tr("ศูนย์อัปเดต","Update Center"), "", "arrow.up.circle", accent) }
     }
+    }
     private func otherPagesContent(l:CLLocation?, speed:Double?, status:String, labels:[String:String]) -> some View {
 ScrollView {
                      VStack(spacing: 16) {

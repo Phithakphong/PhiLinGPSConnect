@@ -693,38 +693,33 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
             }.padding(8).frame(minHeight:64).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius: 16).stroke(accent.opacity(0.30), lineWidth: 1)).cornerRadius(16)
         }.buttonStyle(.plain).disabled(seat.simActive && [13,15,16].contains(target))
     }
-    var body: some Scene {
-        WindowGroup {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                let l = gps.location.flatMap { abs($0.timestamp.timeIntervalSince(context.date)) < 5 ? $0 : nil }
-                let speed = l == nil ? nil : gps.speedKmh
-                let status = gps.status == "connected" && l == nil ? "waiting" : gps.status
-                let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
-                Group { if page == 12 {
-                    NativeDash(index: dash, data: direct ? seat.values : live, thai: thai).overlay(alignment: .topLeading) { Button { page = 4 } label: { Image(systemName: "chevron.left").padding(12) } }.overlay(alignment:.topTrailing) { Button("TH/EN") { thai.toggle() }.font(.caption.bold()).padding(.horizontal,12).padding(.vertical,8).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius:10).stroke(accent.opacity(0.4))).cornerRadius(10).padding(8) }.onLongPressGesture { page = 4 }
-                } else if page == 8 || page == 9 || page == 10 {
-                     VStack(spacing: 0) {
-                         if !tuneFocused { HStack(spacing: 12) {
-                             Button { page = 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }
-                             Spacer()
-                             Button("TH/EN") { thai.toggle() }
-                         }.font(.caption.bold()).foregroundColor(accent).padding(.horizontal, 10).padding(.vertical, 5).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.28))).cornerRadius(12).padding(.horizontal,8) }
-                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,theme:appTheme,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on},onExit:{tuneFocused=false;page=0}).id("tune-\(page)-\(seat.simActive)").frame(maxWidth:.infinity,maxHeight:.infinity)
-                     }.padding(.bottom,12).onDisappear{tuneFocused=false}
-                 } else if page == 11 {
-                     VStack(spacing:6) {
-                         HStack(spacing:12) {
-                             Button { page=0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }
-                             Spacer()
-                             Menu { ForEach(PhiTheme.allCases) { option in Button(option.label(thai)) { appTheme=option.rawValue } } }
-                                label: { Label(theme.label(thai),systemImage:"paintpalette.fill") }
-                             Button("TH/EN") { thai.toggle() }
-                         }.font(.caption.bold()).foregroundColor(accent).padding(.horizontal,12).padding(.vertical,7)
-                          .background(Color(red:0.10,green:0.15,blue:0.21))
-                          .overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.28))).cornerRadius(12)
-                         AFRLabView(seat:seat,thai:thai,accent:accent,onSearch:{page=9},onHome:{page=0})
-                     }.padding(.horizontal,8).padding(.bottom,14)
-                 } else { ScrollView {
+    // Split the home and general page views to prevent the SwiftUI type-checker
+    // from processing every tab inside one monolithic WindowGroup expression.
+    @ViewBuilder private func homeMainSection() -> some View {
+VStack(alignment:.leading,spacing:8) {
+                                HStack { Label(seat.label(thai),systemImage:"antenna.radiowaves.left.and.right").foregroundColor(seat.state=="live" ? .green : accent);Spacer();Button(seat.simActive ? tr("ออก SIM","Exit SIM") : direct ? tr("ตัด BLE","Disconnect BLE") : tr("เชื่อมใต้เบาะ","Connect seat")){if direct {seat.stop();live=[:];direct=false}else{live=[:];direct=true;seat.scan()}} }
+                                ForEach(seat.devices,id:\.identifier) { device in Button { seat.choose(device) } label: { Text((device.name ?? "ADV_SEAT") + " • " + String(device.identifier.uuidString.suffix(6))) } }
+                                if direct && !seat.simActive {
+                                    Text("Seat V"+seat.version).font(.caption)
+                                    Text(seat.verifiedECMID.isEmpty ? tr("ECM-ID จากรถ: รอข้อมูลยืนยัน","Live ECM-ID: awaiting verified reply") : ("ECM-ID: "+seat.verifiedECMID+" • "+tr("อ่านยืนยันจาก ECU","ECU response validated")))
+                                        .font(.caption2).foregroundColor(.orange)
+                                    Text(tr("โปรไฟล์ในคลัง (ไม่ยืนยันกับรถ): ","Offline catalog profile (unverified): ")+seat.offlineVehicleIdentity)
+                                        .font(.caption2).foregroundColor(.secondary).lineLimit(1)
+                                }
+                                Button { page=17 } label: {Label(tr("โหมดรถจำลอง SIM","Vehicle simulator SIM"),systemImage:"speedometer")}.buttonStyle(.borderedProminent).tint(.orange)
+                                if seat.runActive { Text(tr("กำลังบันทึก \(seat.runCount) ตัวอย่าง","Recording \(seat.runCount) samples")).foregroundColor(.red) }
+                                HStack { Button { page = 13 } label: { Label(tr("อัปเดตกล่องใต้เบาะ","Seat firmware update"),systemImage:"arrow.down.circle") }.disabled(seat.simActive); Button { page = 14 } label: { Label(tr("บันทึกในโทรศัพท์","Phone recordings"),systemImage:"folder") } }
+                            }.padding(10).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
+                            Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); }
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
+                            Text(tr("จูนและไฟล์","Tuning and files")).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("จูนเรียลไทม์","Real-time Tune"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); }
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
+                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(16, tr("Serial Monitor ใต้เบาะ","Seat Serial Monitor"), "", "terminal", .green); menuCard(15, tr("ศูนย์อัปเดต","Update Center"), "", "arrow.up.circle", accent) }
+    }
+    private func otherPagesContent(l:CLLocation?, speed:Double?, status:String, labels:[String:String]) -> some View {
+ScrollView {
                      VStack(spacing: 16) {
                         HStack(spacing: 10) {
                             Text("PhiLinapp "+(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "1.8.32")).font(.title2.bold()).foregroundColor(accent)
@@ -747,27 +742,7 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                                 .cornerRadius(10)
                         }
                         if page == 0 {
-                            VStack(alignment:.leading,spacing:8) {
-                                HStack { Label(seat.label(thai),systemImage:"antenna.radiowaves.left.and.right").foregroundColor(seat.state=="live" ? .green : accent);Spacer();Button(seat.simActive ? tr("ออก SIM","Exit SIM") : direct ? tr("ตัด BLE","Disconnect BLE") : tr("เชื่อมใต้เบาะ","Connect seat")){if direct {seat.stop();live=[:];direct=false}else{live=[:];direct=true;seat.scan()}} }
-                                ForEach(seat.devices,id:\.identifier) { device in Button { seat.choose(device) } label: { Text((device.name ?? "ADV_SEAT") + " • " + String(device.identifier.uuidString.suffix(6))) } }
-                                if direct && !seat.simActive {
-                                    Text("Seat V"+seat.version).font(.caption)
-                                    Text(seat.verifiedECMID.isEmpty ? tr("ECM-ID จากรถ: รอข้อมูลยืนยัน","Live ECM-ID: awaiting verified reply") : ("ECM-ID: "+seat.verifiedECMID+" • "+tr("อ่านยืนยันจาก ECU","ECU response validated")))
-                                        .font(.caption2).foregroundColor(.orange)
-                                    Text(tr("โปรไฟล์ในคลัง (ไม่ยืนยันกับรถ): ","Offline catalog profile (unverified): ")+seat.offlineVehicleIdentity)
-                                        .font(.caption2).foregroundColor(.secondary).lineLimit(1)
-                                }
-                                Button { page=17 } label: {Label(tr("โหมดรถจำลอง SIM","Vehicle simulator SIM"),systemImage:"speedometer")}.buttonStyle(.borderedProminent).tint(.orange)
-                                if seat.runActive { Text(tr("กำลังบันทึก \(seat.runCount) ตัวอย่าง","Recording \(seat.runCount) samples")).foregroundColor(.red) }
-                                HStack { Button { page = 13 } label: { Label(tr("อัปเดตกล่องใต้เบาะ","Seat firmware update"),systemImage:"arrow.down.circle") }.disabled(seat.simActive); Button { page = 14 } label: { Label(tr("บันทึกในโทรศัพท์","Phone recordings"),systemImage:"folder") } }
-                            }.padding(10).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.5)))
-                            Text(tr("เมนูหลัก","Main menu")).font(.headline).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(1, tr("นำทาง","Navigation"), "", "location.fill", .cyan); menuCard(4, tr("หน้าปัด","Dashboard"), "", "speedometer", .cyan); menuCard(5, tr("ค่ารถทั้งหมด","Live ECU data"), "", "waveform.path", .green); menuCard(6, tr("กราฟเรียลไทม์","Live graph"), "", "chart.xyaxis.line", .blue); }
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(7, tr("วัดประสิทธิภาพ","Run history"), "", "timer", .yellow); menuCard(11, tr("ตาราง AFR","AFR table"), "", "tablecells", .green) }
-                            Text(tr("จูนและไฟล์","Tuning and files")).foregroundColor(accent).frame(maxWidth:.infinity,alignment:.leading)
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(8, tr("จูนเรียลไทม์","Real-time Tune"), "", "slider.horizontal.3", .cyan); menuCard(9, tr("คลังรถและไฟล์จูน","ECU Library"), "", "bicycle", .purple); }
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(2, tr("Smart Gauge","Smart Gauge"), "", "wifi", .green); menuCard(3, tr("ข้อมูล GPS","GPS information"), "", "location.circle", .purple) }
-                            LazyVGrid(columns:[GridItem(.flexible()),GridItem(.flexible())], spacing:10) { menuCard(16, tr("Serial Monitor ใต้เบาะ","Seat Serial Monitor"), "", "terminal", .green); menuCard(15, tr("ศูนย์อัปเดต","Update Center"), "", "arrow.up.circle", accent) }
+                            homeMainSection()
                         } else {
                             Button { page = page == 12 ? 4 : 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }.frame(maxWidth:.infinity,alignment:.leading)
                         }
@@ -830,6 +805,39 @@ final class SeatDirect: NSObject, ObservableObject, CBCentralManagerDelegate, CB
                         if page == 2 && !gps.detail.isEmpty { Text(thai && gps.status == "retry" ? "ส่งข้อมูลไม่สำเร็จ กำลังลองใหม่" : gps.detail).font(.caption).foregroundColor(.orange) }
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
                     }.padding().padding(.bottom,20)
+    }
+    var body: some Scene {
+        WindowGroup {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                let l = gps.location.flatMap { abs($0.timestamp.timeIntervalSince(context.date)) < 5 ? $0 : nil }
+                let speed = l == nil ? nil : gps.speedKmh
+                let status = gps.status == "connected" && l == nil ? "waiting" : gps.status
+                let labels = ["ready":tr("พร้อม","Ready"), "waiting":tr("รอจีพีเอส","Waiting for GPS"), "connected":tr("ส่งข้อมูลสำเร็จ","PhiLin connected"), "stopped":tr("หยุดแล้ว","Stopped"), "denied":tr("เปิดสิทธิ์ตำแหน่งในการตั้งค่า","Enable location in Settings"), "retry":tr("กำลังเชื่อมต่อใหม่","Reconnecting"), "error":tr("ส่งข้อมูลไม่ได้ / GPS ผิดพลาด","Network / GPS error")]
+                Group { if page == 12 {
+                    NativeDash(index: dash, data: direct ? seat.values : live, thai: thai).overlay(alignment: .topLeading) { Button { page = 4 } label: { Image(systemName: "chevron.left").padding(12) } }.overlay(alignment:.topTrailing) { Button("TH/EN") { thai.toggle() }.font(.caption.bold()).padding(.horizontal,12).padding(.vertical,8).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius:10).stroke(accent.opacity(0.4))).cornerRadius(10).padding(8) }.onLongPressGesture { page = 4 }
+                } else if page == 8 || page == 9 || page == 10 {
+                     VStack(spacing: 0) {
+                         if !tuneFocused { HStack(spacing: 12) {
+                             Button { page = 0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }
+                             Spacer()
+                             Button("TH/EN") { thai.toggle() }
+                         }.font(.caption.bold()).foregroundColor(accent).padding(.horizontal, 10).padding(.vertical, 5).background(Color(red:0.10,green:0.15,blue:0.21)).overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.28))).cornerRadius(12).padding(.horizontal,8) }
+                         PhiLinTuneStudioWeb(thai:thai,autoADV:seat.simActive,browse:page != 8,theme:appTheme,profileID:seat.afrProfile?.id ?? "",onPair:{p in seat.setAFRProfile(p)},onFocus:{on in tuneFocused=on},onExit:{tuneFocused=false;page=0}).id("tune-\(page)-\(seat.simActive)").frame(maxWidth:.infinity,maxHeight:.infinity)
+                     }.padding(.bottom,12).onDisappear{tuneFocused=false}
+                 } else if page == 11 {
+                     VStack(spacing:6) {
+                         HStack(spacing:12) {
+                             Button { page=0 } label: { Label(tr("หน้าหลัก","Home"),systemImage:"chevron.left") }
+                             Spacer()
+                             Menu { ForEach(PhiTheme.allCases) { option in Button(option.label(thai)) { appTheme=option.rawValue } } }
+                                label: { Label(theme.label(thai),systemImage:"paintpalette.fill") }
+                             Button("TH/EN") { thai.toggle() }
+                         }.font(.caption.bold()).foregroundColor(accent).padding(.horizontal,12).padding(.vertical,7)
+                          .background(Color(red:0.10,green:0.15,blue:0.21))
+                          .overlay(RoundedRectangle(cornerRadius:12).stroke(accent.opacity(0.28))).cornerRadius(12)
+                         AFRLabView(seat:seat,thai:thai,accent:accent,onSearch:{page=9},onHome:{page=0})
+                     }.padding(.horizontal,8).padding(.bottom,14)
+                 } else { otherPagesContent(l:l,speed:speed,status:status,labels:labels)
                 } } }.task(id: "\(page)-\(direct)") {
                     guard !direct && (page == 4 || page == 12) else { return }
                     while !Task.isCancelled {

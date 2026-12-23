@@ -2618,11 +2618,17 @@ private struct PhiLinTuneStudioWeb: UIViewRepresentable {
              let models=Bundle.main.url(forResource:"ecu_catalog",withExtension:"json").flatMap{try? Data(contentsOf:$0)}.flatMap{try? JSONDecoder().decode([ECUModelInfo].self,from:$0)} ?? []
              if let p=models.flatMap({$0.afrProfiles ?? []}).first(where:{$0.id==value}) {onPair(p);replyHandler(true,nil)}else{replyHandler(false,nil)};return
          }
-         if (message.name=="tuneDraft" || message.name=="tuneBin"),value.utf8.count<=24_000_000,let data=(message.name=="tuneBin" ? Data(base64Encoded:value) : value.utf8.count<=2_000_000 ? value.data(using:.utf8) : nil),data.count<=16*1024*1024 {
+         if (message.name=="tuneDraft" || message.name=="tuneBin"),value.utf8.count<=24_000_000,
+            let envelope=try? JSONDecoder().decode([String:String].self,from:Data(value.utf8)),
+            let name=envelope["name"],let payload=envelope["data"],
+            name.range(of:#"^[\p{L}\p{M}\p{N} _-]{1,110}\.(bin|json)$"#,options:.regularExpression) != nil,
+            name.hasSuffix(message.name=="tuneBin" ? ".bin" : ".json"),
+            let data=(message.name=="tuneBin" ? Data(base64Encoded:payload) : payload.utf8.count<=2_000_000 ? payload.data(using:.utf8) : nil),
+            data.count>0,data.count<=16*1024*1024 {
              do {
-                 let dir=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("PhiLinTuneDrafts",isDirectory:true)
+                 let dir=try FileManager.default.url(for:.documentDirectory,in:.userDomainMask,appropriateFor:nil,create:true).appendingPathComponent("PhiLinTuneDrafts",isDirectory:true).appendingPathComponent(UUID().uuidString,isDirectory:true)
                  try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:true)
-                 let u=dir.appendingPathComponent(message.name=="tuneBin" ? "PhiLin_UNVERIFIED_DO_NOT_FLASH_"+UUID().uuidString+".bin" : "PhiLin_DRAFT_"+UUID().uuidString+".json");try data.write(to:u,options:.atomic)
+                 let u=dir.appendingPathComponent(name);try data.write(to:u,options:.atomic)
                  if let web=message.webView,let root=web.window?.rootViewController {var host=root;while let presented=host.presentedViewController{host=presented};let share=UIActivityViewController(activityItems:[u],applicationActivities:nil);share.popoverPresentationController?.sourceView=web;share.popoverPresentationController?.sourceRect=CGRect(x:web.bounds.midX,y:web.bounds.midY,width:1,height:1);host.present(share,animated:true)}
                  replyHandler(true,nil)
              }catch{replyHandler(false,nil)};return
@@ -2827,9 +2833,9 @@ body.focusGrid>header{display:flex!important}
 @media(max-width:660px){#mapHeader{gap:3px}#categoryPick{max-width:95px}#tables{max-width:115px}#viewMode{max-width:80px}#mapHeader button,body>header button{padding:3px 5px!important}}
 </style></head><body><header><strong id="realtimeTitle">PhiLinapp / REALTIME TUNE</strong><button id="saveBin"></button><button id="writeECU"></button><button id="workspaceMore" aria-label="More">⋯</button><button id="flashOpen" hidden></button><button id="lambdaOpen" hidden>AFR / λ</button><span id="offline" hidden></span></header><section id="workspacePanel" hidden><div class="row"><strong id="workspaceMenuTitle" style="flex:1"></strong><button id="workspaceClose"></button></div><div class="row"><button id="modelPick"></button><button id="saveDraft"></button><button id="current"></button><button id="reference"></button><button id="delta"></button><button id="moreEdit"></button></div><div id="vehicleIdentity" class="unselected" role="status"><strong id="vehicleTitle"></strong><span id="vehicleMeta"></span><span id="vehicleVerify"></span></div><details id="liveTuneGate" aria-label="Live Tune readiness"><summary><span id="liveTuneTitle">Live Tune</span><span id="liveTuneStatus"></span></summary><div id="liveTuneChecks" role="list"></div><p id="liveTuneNote"></p></details><div id="modelRow" class="row"><button id="activeModel"></button><button id="openCloud"></button></div>
 <details id="filePanel" open><summary id="files"></summary><div class="inputs"><label><span id="l1"></span><input id="bin" type="file"></label><label><span id="l2"></span><input id="stock" type="file"></label><label><span id="l3"></span><input id="xdf" type="file"></label></div><p id="notice"></p></details>
-<div id="advancedEdit" class="row" hidden><div hidden><button id="panMode"></button><button id="zoomMode"></button><button id="selectMode" class="active"></button></div><button id="resetGrid">100%</button><input id="zoomRange" type="range" min="8" max="200" value="100" aria-label="Zoom"><span id="zoomLabel">100%</span><input id="pct" type="number" min="-100" max="100" step="0.1" value="0"><button id="minusPct"></button><button id="plusPct"></button><button id="preview"></button><button id="clear"></button></div>
+<div id="advancedEdit" class="row" hidden><div hidden><button id="panMode"></button><button id="zoomMode"></button><button id="selectMode" class="active"></button></div><button id="resetGrid">100%</button><input id="zoomRange" type="range" min="30" max="300" value="100" aria-label="Zoom"><span id="zoomLabel">100%</span><input id="pct" type="number" min="-100" max="100" step="0.1" value="0"><button id="minusPct"></button><button id="plusPct"></button><button id="preview"></button><button id="clear"></button></div>
 </section><div class="row" id="mapHeader"><select id="categoryPick"></select><select id="tables"></select><select id="viewMode" aria-label="Map view"><option value="table">ตาราง</option><option value="2d">กราฟ 2D</option><option value="3d">กราฟ 3D</option></select><select id="gesturePick" aria-label="Gesture mode"><option value="pan">เลื่อน</option><option value="select">เลือกช่อง</option><option value="zoom">ซูม</option></select><button id="fitGrid"></button><button id="mapTools"></button><button id="undoDraft"></button></div><div id="editorBar" hidden></div>
-<div id="grid"></div><section id="graphStage" hidden><div id="graphTop"><button id="graphPrev" type="button">◀</button><span id="graphRowLabel"></span><button id="graphNext" type="button">▶</button><span id="graphTip"></span></div><canvas id="graphCanvas" aria-label="Interactive ECU map graph"></canvas><p id="graphStatus"></p></section><footer id="workspaceFooter"><p id="stat"></p><p id="detail"></p><p id="draft"></p><p id="lock"></p></footer><section id="binConfirm" hidden role="dialog" aria-modal="true" style="position:fixed;inset:10% 15%;z-index:60;background:#132333;border:1px solid var(--phi-accent);border-radius:14px;padding:15px;overflow:auto"><p id="binConfirmText" style="font-size:15px;margin-bottom:14px"></p><div class="row"><button id="binCancel"></button><button id="binAccept"></button></div></section><section id="toolsPanel" hidden role="dialog" aria-modal="true" aria-labelledby="toolsTitle"><div id="toolsCard"><div class="row"><h2 id="toolsTitle" style="flex:1"></h2><button id="toolsClose" type="button"></button></div><p id="toolsHelp"></p><div class="row"><select id="toolOperation" aria-label="Map tool"></select><div id="toolValueRow" class="row"><label id="toolValueLabel" for="toolNumber"></label><input id="toolNumber" type="number" step="any" inputmode="decimal" value="0"></div><div id="toolReferenceRow" class="row" hidden><label id="toolReferenceLabel" for="toolReferenceFile"></label><input id="toolReferenceFile" type="file" accept=".bin,application/octet-stream"><span id="toolReferenceStatus"></span></div></div><p id="toolExplain"></p><div class="row"><button id="toolApply" type="button"></button></div></div></section><div class="hidden"><span id="sub"></span><span id="choose"></span><span id="desc"></span><span id="modehint"></span></div><div id="cloudModal" class="hidden"><section class="cloudPanel" role="dialog" aria-modal="true"><div class="row"><h2 id="cloudTitle" style="flex:1"></h2><button id="lambdaCloud">AFR / λ</button><button id="cloudBack"></button><button id="cloudClose"></button></div><details id="cloudConfig"><summary id="configTitle"></summary><div class="row"><input id="cloudBase" type="url" placeholder="https://…"><input id="cloudKey" type="password" autocomplete="off"><button id="connectCloud"></button><button id="forget"></button></div></details><div class="row"><input id="modelSearch" type="search"><button id="refreshCloud"></button></div><div id="ecuMatchRow" class="row"><label id="ecuMatchLabel" for="ecuMatchInput"></label><input id="ecuMatchInput" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="ECU code"><button id="ecuMatchBtn" type="button"></button></div><p id="ecuMatchStatus" role="status"></p><p id="cloudStatus" role="status"></p><div id="modelFilters"><select id="familyFilter"></select><div id="azIndex"></div></div><p id="modelCount"></p><div id="modelList" class="modelList"></div><div id="modelDetail" class="hidden"><p id="modelName"></p><div id="pairChoices"></div><div id="fileChoices" hidden><label id="binLabel"></label><select id="cloudBin"></select><label id="xdfLabel"></label><select id="cloudXdf"></select><label id="stockLabel"></label><select id="cloudStock"></select><div class="row"><button id="loadPair"></button><button id="flashCloud"></button></div></div><details><summary id="uploadTitle"></summary><input id="uploadFile" type="file" accept=".bin,.xdf"><button id="uploadButton"></button></details></div><details id="archivePanel"><summary id="archiveTitle"></summary><input id="archiveFile" type="file" accept=".zip,application/zip"><button id="archiveButton"></button><p id="archiveHint"></p></details></section></div><section id="lambdaPanel" hidden><button id="lambdaClose" style="float:right"></button><h2>AFR / Lambda</h2><p id="lambdaHint"></p><label><span id="lambdaLabel"></span><input id="afrRead" inputmode="decimal" placeholder="13.0"></label><label><span id="scaleLabel"></span><input id="afrScale" inputmode="decimal" placeholder="14.7"></label><output id="lambdaOut"></output><p id="lambdaInfo"></p></section><section id="flashPanel" hidden aria-modal="true" role="dialog"><div class="row"><h2 id="flashTitle" style="flex:1"></h2><button id="flashClose"></button></div><div id="flashVehicle" class="flashBox"></div><p id="flashWarning" class="flashWarn"></p><label for="flashECU" id="flashECULabel"></label><input id="flashECU" type="text" autocomplete="off" autocapitalize="characters" placeholder="30400-…"><label for="flashSource" id="flashSourceLabel"></label><select id="flashSource"></select><div id="flashFileArea"><label for="flashFile" id="flashFileLabel"></label><input id="flashFile" type="file" accept=".bin,application/octet-stream"></div><p id="flashHint" class="flashWarn"></p><div class="row"><button id="flashCheck"></button></div><div class="flashBox" aria-live="polite"><pre id="flashResult"></pre></div><div class="flashBox"><strong id="flashProtocolTitle"></strong><pre id="flashProtocol"></pre></div></section><script>
+<div id="grid"></div><section id="graphStage" hidden><div id="graphTop"><button id="graphPrev" type="button">◀</button><span id="graphRowLabel"></span><button id="graphNext" type="button">▶</button><span id="graphTip"></span></div><canvas id="graphCanvas" aria-label="Interactive ECU map graph"></canvas><p id="graphStatus"></p></section><footer id="workspaceFooter"><p id="stat"></p><p id="detail"></p><p id="draft"></p><p id="lock"></p></footer><section id="binConfirm" hidden role="dialog" aria-modal="true" style="position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(520px,88vw);max-height:90vh;z-index:60;background:#132333;border:1px solid var(--phi-accent);border-radius:14px;padding:13px;overflow:auto;box-shadow:0 0 0 100vmax #0008"><h3 id="binDialogTitle" style="margin:0 0 8px;color:var(--phi-accent)"></h3><label id="binNameLabel" for="binName"></label><div class="row" style="margin:5px 0 10px"><input id="binName" maxlength="110" autocomplete="off" spellcheck="false" style="flex:1;min-width:0;user-select:text;-webkit-user-select:text"><span id="binFileExt">.bin</span></div><p id="binConfirmText" style="font-size:11px;margin-bottom:10px"></p><p id="binNameError" style="color:#ffbc85;margin-bottom:6px"></p><div class="row"><button id="binCancel"></button><button id="binAccept"></button></div></section><section id="toolsPanel" hidden role="dialog" aria-modal="true" aria-labelledby="toolsTitle"><div id="toolsCard"><div class="row"><h2 id="toolsTitle" style="flex:1"></h2><button id="toolsClose" type="button"></button></div><p id="toolsHelp"></p><div class="row"><select id="toolOperation" aria-label="Map tool"></select><div id="toolValueRow" class="row"><label id="toolValueLabel" for="toolNumber"></label><input id="toolNumber" type="number" step="any" inputmode="decimal" value="0"></div><div id="toolReferenceRow" class="row" hidden><label id="toolReferenceLabel" for="toolReferenceFile"></label><input id="toolReferenceFile" type="file" accept=".bin,application/octet-stream"><span id="toolReferenceStatus"></span></div></div><p id="toolExplain"></p><div class="row"><button id="toolApply" type="button"></button></div></div></section><div class="hidden"><span id="sub"></span><span id="choose"></span><span id="desc"></span><span id="modehint"></span></div><div id="cloudModal" class="hidden"><section class="cloudPanel" role="dialog" aria-modal="true"><div class="row"><h2 id="cloudTitle" style="flex:1"></h2><button id="lambdaCloud">AFR / λ</button><button id="cloudBack"></button><button id="cloudClose"></button></div><details id="cloudConfig"><summary id="configTitle"></summary><div class="row"><input id="cloudBase" type="url" placeholder="https://…"><input id="cloudKey" type="password" autocomplete="off"><button id="connectCloud"></button><button id="forget"></button></div></details><div class="row"><input id="modelSearch" type="search"><button id="refreshCloud"></button></div><div id="ecuMatchRow" class="row"><label id="ecuMatchLabel" for="ecuMatchInput"></label><input id="ecuMatchInput" autocomplete="off" spellcheck="false" autocapitalize="characters" placeholder="ECU code"><button id="ecuMatchBtn" type="button"></button></div><p id="ecuMatchStatus" role="status"></p><p id="cloudStatus" role="status"></p><div id="modelFilters"><select id="familyFilter"></select><div id="azIndex"></div></div><p id="modelCount"></p><div id="modelList" class="modelList"></div><div id="modelDetail" class="hidden"><p id="modelName"></p><div id="pairChoices"></div><div id="fileChoices" hidden><label id="binLabel"></label><select id="cloudBin"></select><label id="xdfLabel"></label><select id="cloudXdf"></select><label id="stockLabel"></label><select id="cloudStock"></select><div class="row"><button id="loadPair"></button><button id="flashCloud"></button></div></div><details><summary id="uploadTitle"></summary><input id="uploadFile" type="file" accept=".bin,.xdf"><button id="uploadButton"></button></details></div><details id="archivePanel"><summary id="archiveTitle"></summary><input id="archiveFile" type="file" accept=".zip,application/zip"><button id="archiveButton"></button><p id="archiveHint"></p></details></section></div><section id="lambdaPanel" hidden><button id="lambdaClose" style="float:right"></button><h2>AFR / Lambda</h2><p id="lambdaHint"></p><label><span id="lambdaLabel"></span><input id="afrRead" inputmode="decimal" placeholder="13.0"></label><label><span id="scaleLabel"></span><input id="afrScale" inputmode="decimal" placeholder="14.7"></label><output id="lambdaOut"></output><p id="lambdaInfo"></p></section><section id="flashPanel" hidden aria-modal="true" role="dialog"><div class="row"><h2 id="flashTitle" style="flex:1"></h2><button id="flashClose"></button></div><div id="flashVehicle" class="flashBox"></div><p id="flashWarning" class="flashWarn"></p><label for="flashECU" id="flashECULabel"></label><input id="flashECU" type="text" autocomplete="off" autocapitalize="characters" placeholder="30400-…"><label for="flashSource" id="flashSourceLabel"></label><select id="flashSource"></select><div id="flashFileArea"><label for="flashFile" id="flashFileLabel"></label><input id="flashFile" type="file" accept=".bin,application/octet-stream"></div><p id="flashHint" class="flashWarn"></p><div class="row"><button id="flashCheck"></button></div><div class="flashBox" aria-live="polite"><pre id="flashResult"></pre></div><div class="flashBox"><strong id="flashProtocolTitle"></strong><pre id="flashProtocol"></pre></div></section><script>
 'use strict';
 const $=id=>document.getElementById(id);let th=__TH__;const tr=(a,b)=>th?a:b;document.documentElement.lang=th?'th':'en';
 const words={sub:tr('วิเคราะห์ตารางออฟไลน์ • รุ่นทดลอง','Offline calibration review • Preview'),l1:tr('BIN ที่ใช้งาน','Current BIN'),l2:tr('BIN อ้างอิง (ไม่บังคับ)','Reference BIN (optional)'),l3:'XDF',choose:tr('เลือกหมวดและตาราง','Choose category and table'),current:tr('ปัจจุบัน','Current'),reference:tr('อ้างอิง','Reference'),delta:tr('ส่วนต่าง %','Delta %'),modehint:tr('แตะช่องเพื่อเลือก • ลากเพื่อเลื่อน • + / − ซูม','Tap cells to select • drag to scroll • + / − zoom'),preview:tr('ทดลองเปลี่ยน %','Preview change %'),clear:tr('ล้างการเลือก','Clear selection'),lock:tr('ร่างเท่านั้น • ห้ามแฟลช BIN ที่ยังไม่ตรวจสอบ','Draft only • Do not flash unverified BIN')};Object.assign(words,{files:tr('ไฟล์ BIN / XDF','BIN / XDF files'),selectMode:tr('เลือกช่อง','Select'),panMode:tr('เลื่อน','Pan'),minusPct:'−%',plusPct:'+%',offline:tr('ออฟไลน์ • จำลองเท่านั้น','OFFLINE • Preview only')});Object.keys(words).forEach(k=>$(k).textContent=words[k]);$('pct').setAttribute('aria-label',tr('เปอร์เซ็นต์ที่ต้องการจำลอง','Preview percentage'));$('tables').setAttribute('aria-label',words.choose);
@@ -2988,7 +2994,7 @@ function currentValue(t,i){return edits.get(editKey(t,i))?.value ?? value(t,bin,
 function resetDraft(){edits.clear();history=[];pairIdentity=null}
 function changeDraft(p){let t=tables[Number($('tables').value)];if(!t||!bin||!chosen.size||!Number.isFinite(p)||Math.abs(p)>100||mode!=='current'){$('draft').textContent=tr('เลือกช่องในตารางปัจจุบันก่อน','Select cells in Current table first');return}
 let changes=[];for(const i of chosen){const old=currentValue(t,i),original=value(t,bin,i);if(!Number.isFinite(old)||!Number.isFinite(original))continue;let v=old*(1+p/100);if(!Number.isFinite(v))continue;const k=editKey(t,i);changes.push([k,edits.get(k)]);if(Math.abs(v-original)<1e-9)edits.delete(k);else edits.set(k,{table:t.name,offset:t.a,bits:t.bits,row:Math.floor(i/t.c),column:i%t.c,index:i,original,value:v})}if(changes.length)history.push(changes);render();$('draft').textContent=tr('แก้ค่าร่างแล้ว • ต้นฉบับไม่เปลี่ยน','Draft changed • original unchanged')}
-async function saveDraft(){if(!edits.size||!pairIdentity){$('draft').textContent=tr('ยังไม่มีค่าร่างที่บันทึกได้','No draft changes to save');return}const payload=JSON.stringify({format:'PhiLin Tune Draft v1',created:new Date().toISOString(),source:__AUTO_ADV__?'SIM':'CATALOG',pair:pairIdentity,flashable:false,changes:[...edits.values()]},null,2);try{let ok=window.webkit?.messageHandlers?.tuneDraft?await window.webkit.messageHandlers.tuneDraft.postMessage(payload):window.TuneCloud?.saveDraft(payload);if(!ok)throw Error('save');$('draft').textContent=tr('บันทึกไฟล์ร่างแล้ว • ไม่ใช่ BIN สำหรับแฟลช','Draft saved • not a flashable BIN')}catch(e){$('draft').textContent=tr('บันทึกไม่สำเร็จ','Save failed')}}
+async function saveDraft(filename){if(!edits.size||!pairIdentity){$('draft').textContent=tr('ยังไม่มีค่าร่างที่บันทึกได้','No draft changes to save');return}const payload=JSON.stringify({format:'PhiLin Tune Draft v1',created:new Date().toISOString(),source:__AUTO_ADV__?'SIM':'CATALOG',pair:pairIdentity,flashable:false,changes:[...edits.values()]},null,2);try{let ok=window.webkit?.messageHandlers?.tuneDraft?await window.webkit.messageHandlers.tuneDraft.postMessage(JSON.stringify({name:filename,data:payload})):window.TuneCloud?.saveDraft(JSON.stringify({name:filename,data:payload}));if(!ok)throw Error('save');$('draft').textContent=tr('บันทึกไฟล์ร่างแล้ว • ไม่ใช่ BIN สำหรับแฟลช','Draft saved • not a flashable BIN')}catch(e){$('draft').textContent=tr('บันทึกไม่สำเร็จ','Save failed')}}
 
 function msg(s){$('notice').textContent=s}
 function n(v,d=0){return v==null||v===''?d:Number(v)}
@@ -3003,7 +3009,7 @@ function fmt(x){return x==null||!Number.isFinite(Number(x))?'—':Number(Number(
 function axisVal(t,k,i,b){let a=tables.find(v=>v.a===t.axes[k]&&v.r*v.c===(k===0?t.c:t.r));return a?fmt(value(a,b,i)):'#'+(i+1)}
 
 /* 2D & isometric 3D calibration graphs: read-only values with draft-edit overlay */
-let graphViewMode='table',graphRow=0,graphYaw=.75,graphPoints=[],graphDrag=null,graphFrame=0,graphSpan=1;
+let graphViewMode='table',graphRow=0,graphYaw=-.85,graphPitch=.55,graphZoom=1,graphPoints=[],graphDrag=null,graphFrame=0,graphSpan=1;
 const graphCanvas=$('graphCanvas');
 const graphAccent=()=>getComputedStyle(document.documentElement).getPropertyValue('--phi-accent').trim()||'#33d499';
 function graphModel(){
@@ -3013,7 +3019,7 @@ function graphModel(){
  });
  const nums=vals.filter(Number.isFinite),a=nums.length?Math.min(...nums):0,b=nums.length?Math.max(...nums):1;
  const gap=Math.max((b-a)*.1,Math.abs(b)*.03,Math.abs(t.ab?.[0]||1)*2,.005);
- return {t,vals,lo:a-gap,hi:b+gap};
+ return {t,vals,lo:a-gap,hi:b+gap,min:a,max:b};
 }
 function graphStatusMessage(t,idx){
  if(!t||idx===undefined||idx===null)return tr('แตะจุดแล้วลากขึ้น/ลงเพื่อปรับร่าง','Tap point and drag vertically to edit draft');
@@ -3039,9 +3045,9 @@ function drawMapGraph(){
  graphRow=Math.max(0,Math.min(t.r-1,graphRow));
  $('graphPrev').hidden=!line||t.c===1;$('graphNext').hidden=!line||t.c===1;
  $('graphRowLabel').textContent=line?(t.c===1?tr('เส้นโค้ง 2D','2D curve'):tr('แถว ','Row ')+(graphRow+1)+' / '+t.r+' • '+axisVal(t,1,graphRow,bin)):tr('พื้นผิว 3D','3D surface')+' • '+t.r+' × '+t.c;
- $('graphTip').textContent=mode==='current'?tr('แตะจุดแล้วลากแก้ร่าง','Touch a point, drag to edit draft'):tr('โหมดดูเท่านั้น','View only');
+ $('graphTip').textContent=tr('ลากหมุน • 2 นิ้วซูม • เลือกช่องเพื่อแก้','Drag to rotate • Pinch to zoom • Select to edit');
  const {ctx,w,h}=graphCanvasContext(),span=Math.max(.000001,map.hi-map.lo);graphSpan=span;
- graphPoints=[];ctx.font='11px -apple-system,Roboto,sans-serif';ctx.textBaseline='middle';
+ graphPoints=[];ctx.save();ctx.translate(w/2,h/2);ctx.scale(graphZoom,graphZoom);ctx.translate(-w/2,-h/2);ctx.font='11px -apple-system,Roboto,sans-serif';ctx.textBaseline='middle';
  if(line){
   const left=58,right=22,top=26,bottom=42,bw=Math.max(10,w-left-right),bh=Math.max(10,h-top-bottom);
   const point=(k,v)=>({x:left+(count<2?.5:k/(count-1))*bw,y:top+(1-(v-map.lo)/span)*bh});
@@ -3055,24 +3061,43 @@ function drawMapGraph(){
   for(let k=0;k<=ticks;k++){const ix=Math.round(k*Math.max(0,count-1)/Math.max(1,ticks)),x=left+(count<2?.5:ix/(count-1))*bw;ctx.fillText(axisVal(t,t.c>1?0:1,ix,bin),x,top+bh+17)}
   for(const p of graphPoints)graphDot(ctx,p,chosen.has(p.i));ctx.textAlign='left';ctx.fillText(mode==='delta'?'Δ%':'Z',8,12);
  }else{
-  const rows=t.r,cols=t.c,ca=Math.cos(graphYaw),sa=Math.sin(graphYaw);
-  const coords=(r,c,v)=>{const x=c/(cols-1)-.5,y=r/(rows-1)-.5,z=(v-map.lo)/span;return{x:w*.5+(x*ca-y*sa)*w*.58,y:h*.59+(x*sa+y*ca)*h*.30-z*h*.35}};
-  const pts=Array.from({length:rows*cols},(_,i)=>{const v=map.vals[i];return Number.isFinite(v)?{...coords(Math.floor(i/cols),i%cols,v),i,v}:null});
-  const sr=Math.max(1,Math.ceil(rows/55)),sc=Math.max(1,Math.ceil(cols/55));
-  ctx.lineWidth=.7;
-  for(let r=0;r<rows-1;r+=sr)for(let c=0;c<cols-1;c+=sc){
-   const r1=Math.min(rows-1,r+sr),c1=Math.min(cols-1,c+sc),quad=[pts[r*cols+c],pts[r*cols+c1],pts[r1*cols+c1],pts[r1*cols+c]];
-   if(quad.some(x=>!x))continue;let v=quad.reduce((sum,p)=>sum+p.v,0)/4,z=Math.max(0,Math.min(1,(v-map.lo)/span));
-   ctx.beginPath();ctx.moveTo(quad[0].x,quad[0].y);quad.slice(1).forEach(p=>ctx.lineTo(p.x,p.y));ctx.closePath();
-   ctx.fillStyle='hsla('+(185-z*53)+',66%,'+(22+z*21)+'%,.78)';ctx.fill();ctx.strokeStyle='rgba(145,224,178,.32)';ctx.stroke();
-  }
-  const step=Math.max(1,Math.ceil(Math.sqrt(rows*cols/2500)));
-  for(let r=0;r<rows;r+=step)for(let c=0;c<cols;c+=step){const p=pts[r*cols+c];if(p)graphPoints.push(p)}
-  for(const idx of chosen){const p=pts[idx];if(p&&!graphPoints.some(x=>x.i===idx))graphPoints.push(p)}
-  for(const p of graphPoints)if(chosen.has(p.i)||rows*cols<1300)graphDot(ctx,p,chosen.has(p.i));
-  ctx.fillStyle='#d4ecdf';ctx.textAlign='left';ctx.fillText('X',w-19,h-12);ctx.fillText('Y',14,h-12);ctx.fillText('Z',w/2,15);
+  drawSurface43(ctx,w,h,map);
  }
+ ctx.restore();
+ graphPoints=graphPoints.map(p=>({...p,x:w/2+(p.x-w/2)*graphZoom,y:h/2+(p.y-h/2)*graphZoom}));
+
  $('graphStatus').textContent=graphStatusMessage(t,[...chosen].find(i=>i<t.r*t.c));
+}
+/* Original PhiLin filled surface: orthographic camera, actual XDF labels, depth-sorted mesh. */
+function surfaceProjector(w,h,yaw,pitch){
+ const c=Math.cos(yaw),s=Math.sin(yaw),sp=Math.sin(pitch),cp=Math.cos(pitch);
+ const project=(x,y,z)=>{const X=(x-.5)*1.35,Y=(y-.5),Z=z*.93,depth=X*s+Y*c;return{x:X*c-Y*s,y:depth*sp-Z*cp,depth:depth*cp+Z*sp}};
+ const corners=[];for(const x of [0,1])for(const y of [0,1])for(const z of [0,1])corners.push(project(x,y,z));
+ const xs=corners.map(p=>p.x),ys=corners.map(p=>p.y),minX=Math.min(...xs),maxX=Math.max(...xs),minY=Math.min(...ys),maxY=Math.max(...ys);
+ const k=Math.max(1,Math.min((w-110)/(maxX-minX),(h-65)/(maxY-minY)));
+ return (x,y,z)=>{const p=project(x,y,z);return{x:w/2+(p.x-(minX+maxX)/2)*k,y:h/2+(p.y-(minY+maxY)/2)*k,depth:p.depth}};
+}
+function surfaceColor(z){return 'hsl('+Math.round(224-224*Math.max(0,Math.min(1,z)))+' 72% 48%)'}
+function drawSurface43(ctx,w,h,map){
+ const t=map.t,rows=t.r,cols=t.c,span=Math.max(1e-9,map.hi-map.lo),range=Math.max(1e-9,map.max-map.min);
+ const P=surfaceProjector(w,h,graphYaw,graphPitch),point=(r,c,v)=>P(c/(cols-1),r/(rows-1),Math.max(0,Math.min(1,(v-map.lo)/span)));
+ const line=(a,b,color='#6e8295',width=1)=>{ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke()};
+ const label=(p,txt,dx=0,dy=0,color='#c8d8e8')=>{ctx.textAlign='center';ctx.fillStyle=color;ctx.fillText(String(txt),p.x+dx,p.y+dy)};
+ const nearY=P(0,1,0).depth>P(0,0,0).depth?1:0,nearX=P(1,0,0).depth>P(0,0,0).depth?1:0;
+ const farY=1-nearY,farX=1-nearX;
+ ctx.font='10px -apple-system,Roboto,sans-serif';ctx.textBaseline='middle';
+ for(let i=0;i<=5;i++){const f=i/5;line(P(f,0,0),P(f,1,0),'#405468');line(P(0,f,0),P(1,f,0),'#405468');line(P(f,farY,0),P(f,farY,1),'#263a4c');line(P(farX,f,0),P(farX,f,1),'#263a4c');line(P(0,farY,f),P(1,farY,f),'#405468');line(P(farX,0,f),P(farX,1,f),'#405468')}
+ const pts=map.vals.map((v,i)=>Number.isFinite(v)?{...point(Math.floor(i/cols),i%cols,v),i,v}:null);
+ const sr=Math.max(1,Math.ceil(rows/65)),sc=Math.max(1,Math.ceil(cols/65)),faces=[];
+ for(let r=0;r<rows-1;r+=sr)for(let c=0;c<cols-1;c+=sc){let r1=Math.min(rows-1,r+sr),c1=Math.min(cols-1,c+sc),q=[pts[r*cols+c],pts[r*cols+c1],pts[r1*cols+c1],pts[r1*cols+c]];if(q.some(p=>!p))continue;faces.push({q,z:q.reduce((n,p)=>n+p.v,0)/4,d:q.reduce((n,p)=>n+p.depth,0)/4})}
+ faces.sort((a,b)=>a.d-b.d);
+ for(const face of faces){const q=face.q;ctx.beginPath();ctx.moveTo(q[0].x,q[0].y);q.slice(1).forEach(p=>ctx.lineTo(p.x,p.y));ctx.closePath();ctx.fillStyle=surfaceColor((face.z-map.min)/range);ctx.fill();ctx.strokeStyle='#142538cc';ctx.lineWidth=.65;ctx.stroke()}
+ const edgeX=P(nearX,nearY,0);line(P(0,nearY,0),P(1,nearY,0),'#98a7ba');line(P(nearX,0,0),P(nearX,1,0),'#98a7ba');line(edgeX,P(nearX,nearY,1),'#98a7ba');
+ const ref=mode==='reference'?stock:bin;
+ for(let k=0;k<=5;k++){let ic=Math.round(k*(cols-1)/5),ir=Math.round(k*(rows-1)/5),p=P(ic/(cols-1),nearY,0),q=P(nearX,ir/(rows-1),0);label(p,axisVal(t,0,ic,ref),0,13,'#a9e0f0');label(q,axisVal(t,1,ir,ref),nearX?20:-20,10,'#c9c4ff');let z=P(nearX,nearY,k/5);label(z,fmt(map.lo+k*span/5),nearX?25:-25,-2)}
+ label(P(.5,nearY,0),'X',0,29,'#70c8e5');label(P(nearX,.5,0),'Y',nearX?42:-42,23,'#b7a5ff');label(P(nearX,nearY,1),mode==='delta'?'Δ%':'Z',0,-14);
+ const step=Math.max(1,Math.ceil(Math.sqrt(rows*cols/2500)));for(let r=0;r<rows;r+=step)for(let c=0;c<cols;c+=step){const p=pts[r*cols+c];if(p)graphPoints.push(p)}
+ for(const idx of chosen){const p=pts[idx];if(p){if(!graphPoints.some(x=>x.i===idx))graphPoints.push(p);graphDot(ctx,p,true)}}
 }
 function scheduleGraphDraw(){if(graphFrame)return;graphFrame=requestAnimationFrame(()=>{graphFrame=0;drawMapGraph()})}
 
@@ -3085,30 +3110,24 @@ function graphQuantize(t,v){if(!Number.isFinite(v)||!t?.ab||!Number.isFinite(t.a
  const raw=Math.max(low,Math.min(high,Math.round((v-t.ab[1])/t.ab[0])));
  return raw*t.ab[0]+t.ab[1];
 }
+const graphPointers43=new Map();let graphPinch43=null,graphMulti43=false,graphPriorSelection43=null;
 graphCanvas.addEventListener('pointerdown',e=>{
- if(e.button!==undefined&&e.button!==0)return;
+ if(e.button!==0&&e.pointerType==='mouse')return;e.preventDefault();graphCanvas.setPointerCapture(e.pointerId);
+ graphPointers43.set(e.pointerId,{x:e.clientX,y:e.clientY});
+ if(graphPointers43.size===2){finishGraphDrag(true);if(graphPriorSelection43)chosen=graphPriorSelection43;graphMulti43=true;graphPinch43={d:pinchMetric43(graphPointers43).d,base:graphZoom};scheduleGraphDraw();return}
+ if(graphPointers43.size!==1)return;graphMulti43=false;graphPriorSelection43=new Set(chosen);
  const pos=graphPointFrom(e),p=graphClosest(pos.x,pos.y),t=tables[Number($('tables').value)];if(!t)return;
- if(!p){if(graphViewMode==='3d'){graphDrag={rotation:true,x:pos.x,yaw:graphYaw,pointer:e.pointerId};graphCanvas.setPointerCapture(e.pointerId)}return}
- chosen=new Set([p.i]);
- const key=editKey(t,p.i);
- graphDrag={rotation:false,index:p.i,startY:pos.y,startValue:currentValue(t,p.i),prior:edits.get(key),pointer:e.pointerId,changed:false,editable:mode==='current'};
- graphCanvas.setPointerCapture(e.pointerId);scheduleGraphDraw();e.preventDefault();
+ if(graphViewMode==='3d'&&(gestureMode!=='select'||!p)){graphDrag={rotation:true,x:pos.x,y:pos.y,yaw:graphYaw,pitch:graphPitch,pointer:e.pointerId};return}
+ if(!p)return;chosen=new Set([p.i]);const key=editKey(t,p.i);graphDrag={rotation:false,index:p.i,startY:pos.y,startValue:currentValue(t,p.i),prior:edits.get(key),pointer:e.pointerId,changed:false,editable:mode==='current'&&gestureMode==='select'};scheduleGraphDraw();
 });
 graphCanvas.addEventListener('pointermove',e=>{
- const drag=graphDrag;if(!drag||drag.pointer!==e.pointerId)return;
- const pos=graphPointFrom(e);
- if(drag.rotation){graphYaw=drag.yaw+(pos.x-drag.x)*.009;scheduleGraphDraw();return}
- if(!drag.editable)return;
- if(Math.abs(pos.y-drag.startY)<2&&!drag.changed)return;
- const t=tables[Number($('tables').value)],original=value(t,bin,drag.index);
- if(!Number.isFinite(original))return;
- const delta=(drag.startY-pos.y)*graphSpan/Math.max(75,graphCanvas.clientHeight*.73);
- const next=graphQuantize(t,drag.startValue+delta);if(!Number.isFinite(next))return;
- const key=editKey(t,drag.index);
- if(Math.abs(next-original)<1e-9)edits.delete(key);
- else edits.set(key,{table:t.name,offset:t.a,bits:t.bits,row:Math.floor(drag.index/t.c),column:drag.index%t.c,index:drag.index,original,value:next});
- drag.changed=drag.changed||Math.abs(next-drag.startValue)>1e-9;
- scheduleGraphDraw();e.preventDefault();
+ if(!graphPointers43.has(e.pointerId))return;e.preventDefault();graphPointers43.set(e.pointerId,{x:e.clientX,y:e.clientY});
+ if(graphPointers43.size===2&&graphPinch43){graphZoom=clampZoom43(graphPinch43.base*pinchMetric43(graphPointers43).d/graphPinch43.d,.55,3);scheduleGraphDraw();return}
+ if(graphMulti43)return;const drag=graphDrag;if(!drag||drag.pointer!==e.pointerId)return;const pos=graphPointFrom(e);
+ if(drag.rotation){graphYaw=drag.yaw+(pos.x-drag.x)*.009;graphPitch=clampZoom43(drag.pitch+(pos.y-drag.y)*.007,.17,1.25);scheduleGraphDraw();return}
+ if(!drag.editable||Math.abs(pos.y-drag.startY)<2&&!drag.changed)return;const t=tables[Number($('tables').value)],original=value(t,bin,drag.index);if(!Number.isFinite(original))return;
+ const delta=(drag.startY-pos.y)*graphSpan/Math.max(75,graphCanvas.clientHeight*.73*graphZoom),next=graphQuantize(t,drag.startValue+delta);if(!Number.isFinite(next))return;
+ const key=editKey(t,drag.index);if(Math.abs(next-original)<1e-9)edits.delete(key);else edits.set(key,{table:t.name,offset:t.a,bits:t.bits,row:Math.floor(drag.index/t.c),column:drag.index%t.c,index:drag.index,original,value:next});drag.changed=drag.changed||Math.abs(next-drag.startValue)>1e-9;scheduleGraphDraw();
 });
 function finishGraphDrag(cancelled){
  const drag=graphDrag;if(!drag)return;graphDrag=null;
@@ -3121,11 +3140,11 @@ function finishGraphDrag(cancelled){
  }
  scheduleGraphDraw();
 }
-graphCanvas.addEventListener('pointerup',()=>finishGraphDrag(false));
-graphCanvas.addEventListener('pointercancel',()=>finishGraphDrag(true));
-graphCanvas.addEventListener('lostpointercapture',()=>{if(graphDrag)finishGraphDrag(false)});
+function endGraph43(e,cancel){if(!graphPointers43.has(e.pointerId))return;graphPointers43.delete(e.pointerId);if(!graphMulti43&&graphDrag?.pointer===e.pointerId)finishGraphDrag(cancel);if(graphPointers43.size<2)graphPinch43=null;if(!graphPointers43.size){graphMulti43=false;graphPriorSelection43=null}}
+graphCanvas.addEventListener('pointerup',e=>endGraph43(e,false));graphCanvas.addEventListener('pointercancel',e=>endGraph43(e,true));graphCanvas.addEventListener('lostpointercapture',e=>endGraph43(e,true));
+graphCanvas.addEventListener('wheel',e=>{e.preventDefault();graphZoom=clampZoom43(graphZoom*Math.exp(-e.deltaY*.003),.55,3);scheduleGraphDraw()},{passive:false});
 $('viewMode').onchange=()=>{
- graphViewMode=$('viewMode').value;
+ graphViewMode=$('viewMode').value;graphZoom=1;
  const t=tables[Number($('tables').value)];if(t&&chosen.size)graphRow=Math.floor([...chosen][0]/t.c);
  $('grid').hidden=graphViewMode!=='table';$('graphStage').hidden=graphViewMode==='table';render();
 };
@@ -3133,7 +3152,7 @@ $('graphPrev').onclick=()=>{graphRow=Math.max(0,graphRow-1);drawMapGraph()};
 $('graphNext').onclick=()=>{const t=tables[Number($('tables').value)];graphRow=Math.min((t?.r||1)-1,graphRow+1);drawMapGraph()};
 new ResizeObserver(()=>{if(graphViewMode!=='table')scheduleGraphDraw()}).observe($('graphStage'));
 
-function render(){updateCompactTitle(tables[Number($('tables').value)]);if(graphViewMode!=='table'){$('grid').hidden=true;$('graphStage').hidden=false;['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));drawMapGraph();return;}$('grid').hidden=false;$('graphStage').hidden=true;let t=tables[Number($('tables').value)],g=$('grid'),sx=g.scrollLeft,sy=g.scrollTop;g.replaceChildren();$('detail').textContent='';$('draft').textContent='';['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));if(!t||!bin){g.textContent=tr('เปิดไฟล์ BIN และ XDF ด้านบนเพื่อแสดงตาราง','Open BIN and XDF above to display the map');return;}$('desc').textContent=t.desc||tr('นิยามจาก XDF ยังไม่ยืนยันหน้าที่','XDF definition; function not verified');if(t.a+t.r*t.c*t.bits/8>bin.byteLength){$('stat').textContent=tr('ตำแหน่งเกินขนาด BIN','Address outside BIN');return}let diff=0;for(let i=0;i<t.r*t.c;i++){let b=value(t,stock,i);if(b!==null&&b!==currentValue(t,i))diff++}$('stat').textContent=t.r+' × '+t.c+' • '+tr('แก้ไขร่าง ','Draft edits ')+edits.size+(stock?' • '+diff+' / '+t.r*t.c+' '+tr('ช่องต่าง','different cells'):'');if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('grid').textContent=tr('เลือก BIN อ้างอิงขนาดเท่ากันก่อน','Choose an equal-size reference BIN first');return}updateCompactTitle(t);let tab=document.createElement('table');const visible=Array.from({length:t.r*t.c},(_,i)=>fmt(currentValue(t,i)));const maxDigits=Math.max(4,...visible.map(s=>s.length));const axisDigits=Math.max(4,...Array.from({length:t.r},(_,r)=>axisVal(t,1,r,bin).length));const cellBase=Math.min(82,Math.max(36,8+maxDigits*7));const axisBase=Math.min(110,Math.max(52,10+axisDigits*7));tab.style.fontSize=(Math.max(7,Math.min(22,12*scale)))+'px';tab.style.setProperty('--cellw',(cellBase*scale)+'px');tab.style.setProperty('--axisw',(axisBase*scale)+'px');tab.style.setProperty('--cellh',(19*scale)+'px');tab.style.width=((t.c*cellBase+axisBase)*scale+1*(t.c+1))+'px';let vals=Array.from({length:t.r*t.c},(_,i)=>value(t,mode==='reference'?stock:bin,i)).filter(Number.isFinite),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):0;let head=tab.insertRow();for(let c=-1;c<t.c;c++){let q=document.createElement('th');q.textContent=c<0?'#':axisVal(t,0,c,mode==='reference'?stock:bin);head.append(q)}for(let r=0;r<t.r;r++){let row=tab.insertRow();row.insertCell().textContent=axisVal(t,1,r,mode==='reference'?stock:bin);for(let c=0;c<t.c;c++){let i=r*t.c+c,cell=row.insertCell(),a=currentValue(t,i),b=value(t,stock,i),d=b===null||b===0?null:(a-b)/Math.abs(b)*100;let x=mode==='reference'?b:a,ratio=hi===lo ? .5 : Math.max(0,Math.min(1,(x-lo)/(hi-lo)));cell.textContent=mode==='delta'?fmt(d)+(d===null?'':'%'):fmt(x);if(mode!=='delta'&&Number.isFinite(x))cell.style.backgroundColor='hsl('+Math.round(225-205*ratio)+' 72% '+(ratio>.65?30:26)+'%)';if(mode==='delta'&&b!==null&&a!==b)cell.classList.add(a>b?'up':'down');if(edits.has(editKey(t,i))&&mode!=='reference')cell.classList.add('draftEdit');if(chosen.has(i))cell.classList.add('selected');cell.dataset.i=i}}g.append(tab);g.scrollLeft=sx;g.scrollTop=sy}
+function render(){updateCompactTitle(tables[Number($('tables').value)]);if(graphViewMode!=='table'){$('grid').hidden=true;$('graphStage').hidden=false;['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));drawMapGraph();return;}$('grid').hidden=false;$('graphStage').hidden=true;let t=tables[Number($('tables').value)],g=$('grid'),sx=g.scrollLeft,sy=g.scrollTop;g.replaceChildren();$('detail').textContent='';$('draft').textContent='';['current','reference','delta'].forEach(k=>$(k).classList.toggle('active',k===mode));if(!t||!bin){g.textContent=tr('เปิดไฟล์ BIN และ XDF ด้านบนเพื่อแสดงตาราง','Open BIN and XDF above to display the map');return;}$('desc').textContent=t.desc||tr('นิยามจาก XDF ยังไม่ยืนยันหน้าที่','XDF definition; function not verified');if(t.a+t.r*t.c*t.bits/8>bin.byteLength){$('stat').textContent=tr('ตำแหน่งเกินขนาด BIN','Address outside BIN');return}let diff=0;for(let i=0;i<t.r*t.c;i++){let b=value(t,stock,i);if(b!==null&&b!==currentValue(t,i))diff++}$('stat').textContent=t.r+' × '+t.c+' • '+tr('แก้ไขร่าง ','Draft edits ')+edits.size+(stock?' • '+diff+' / '+t.r*t.c+' '+tr('ช่องต่าง','different cells'):'');if(mode!=='current'&&(!stock||stock.byteLength!==bin.byteLength)){$('grid').textContent=tr('เลือก BIN อ้างอิงขนาดเท่ากันก่อน','Choose an equal-size reference BIN first');return}updateCompactTitle(t);let tab=document.createElement('table');const visible=Array.from({length:t.r*t.c},(_,i)=>fmt(currentValue(t,i)));const maxDigits=Math.max(4,...visible.map(s=>s.length));const axisDigits=Math.max(4,...Array.from({length:t.r},(_,r)=>axisVal(t,1,r,bin).length));const cellBase=Math.min(82,Math.max(36,8+maxDigits*7));const axisBase=Math.min(110,Math.max(52,10+axisDigits*7));tab.dataset.cellBase=cellBase;tab.dataset.axisBase=axisBase;tab.dataset.cols=t.c;sizeGrid43(tab,scale);let vals=Array.from({length:t.r*t.c},(_,i)=>value(t,mode==='reference'?stock:bin,i)).filter(Number.isFinite),lo=vals.length?Math.min(...vals):0,hi=vals.length?Math.max(...vals):0;let head=tab.insertRow();for(let c=-1;c<t.c;c++){let q=document.createElement('th');q.textContent=c<0?'#':axisVal(t,0,c,mode==='reference'?stock:bin);head.append(q)}for(let r=0;r<t.r;r++){let row=tab.insertRow();row.insertCell().textContent=axisVal(t,1,r,mode==='reference'?stock:bin);for(let c=0;c<t.c;c++){let i=r*t.c+c,cell=row.insertCell(),a=currentValue(t,i),b=value(t,stock,i),d=b===null||b===0?null:(a-b)/Math.abs(b)*100;let x=mode==='reference'?b:a,ratio=hi===lo ? .5 : Math.max(0,Math.min(1,(x-lo)/(hi-lo)));cell.textContent=mode==='delta'?fmt(d)+(d===null?'':'%'):fmt(x);if(mode!=='delta'&&Number.isFinite(x))cell.style.backgroundColor='hsl('+Math.round(225-205*ratio)+' 72% '+(ratio>.65?30:26)+'%)';if(mode==='delta'&&b!==null&&a!==b)cell.classList.add(a>b?'up':'down');if(edits.has(editKey(t,i))&&mode!=='reference')cell.classList.add('draftEdit');if(chosen.has(i))cell.classList.add('selected');cell.dataset.i=i}}g.append(tab);g.scrollLeft=sx;g.scrollTop=sy}
 function categoryKey(t){return t.cat||tr('อื่น ๆ','Other')}
 function tableLabel(t){return String(t.name||'Table').replace(/^(?:น้ำมัน|Fuel|ไฟจุดระเบิด|Ignition|ปลดรอบ|Rev limiter)\s*[-–:]\s*/i,'')}
 function updateCompactTitle(t){$('realtimeTitle').textContent=t?tableLabel(t):tr('จูนเรียลไทม์','Realtime Tune');$('realtimeTitle').title=t?.name||''}
@@ -3142,12 +3161,13 @@ function options(){let old=$('tables').value,cat=$('categoryPick'),prev=cat.valu
 $('categoryPick').onchange=()=>{fillMapCategory($('categoryPick').value);chosen.clear();render();fitWidth()};
 
 for(let id of ['bin','stock','xdf'])$(id).onchange=async()=>{let f=$(id).files[0];if(!f)return;if(id!=='stock'){activeModel=null;resetDraft();updateVehicleIdentity(null)}try{if(f.size>16*1024*1024)throw Error(tr('ไฟล์ใหญ่เกิน 16 MB','File exceeds 16 MB'));if(id==='xdf'){tables=parse(await f.text());options()}else{let b=await f.arrayBuffer();if(id==='bin'){bin=b;flashLoaded=null;}else stock=b;chosen.clear();render();msg(f.name+' • '+f.size+' B'+(stock&&bin&&stock.byteLength!==bin.byteLength?' • '+tr('ขนาด BIN ไม่ตรงกัน','BIN size mismatch'):''))}}catch(e){if(id==='xdf'){tables=[];options()}else{if(id==='bin')bin=null;else stock=null;render()}msg(e.message)}if(bin&&tables.length){$('filePanel').open=false;if(pickModel&&!(pickModel.pairs||[]).length&&tables.some(t=>t.a+t.r*t.c*t.bits/8<=bin.byteLength)){activeModel=pickModel;updateVehicleIdentity(pickModel,'local');pairIdentity=null;$('cloudModal').classList.add('hidden');$('offline').textContent=tr('เปิดไฟล์จากเครื่อง • ร่างเท่านั้น','Local files • Draft only')}}};
-$('tables').onchange=()=>{chosen.clear();render();fitWidth()};for(let k of ['current','reference','delta'])$(k).onclick=()=>{mode=k;$('workspacePanel').hidden=true;render()};$('clear').onclick=()=>{chosen.clear();render()};$('preview').textContent=tr('ใช้ค่าร่าง %','Apply draft %');$('saveDraft').textContent=tr('บันทึกร่าง','Save draft');$('undoDraft').textContent=tr('ย้อนกลับ','Undo');$('saveDraft').onclick=saveDraft;$('undoDraft').onclick=()=>{let batch=history.pop();if(batch){for(const [key,old] of batch){if(old)edits.set(key,old);else edits.delete(key)}render()}};$('preview').onclick=()=>changeDraft(Number($('pct').value));let gestureMode='select';function setGesture(v){gestureMode=v;pan=v!=='select';$('gesturePick').value=v;for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).classList.toggle('active',v===k);$('grid').classList.toggle('zooming',v==='zoom');$('grid').classList.toggle('selecting',v==='select')}
-function setZoom(v){scale=Math.max(.08,Math.min(2,v));$('zoomRange').value=Math.round(scale*100);$('zoomLabel').textContent=Math.round(scale*100)+'%';render()}
+$('tables').onchange=()=>{chosen.clear();render();fitWidth()};for(let k of ['current','reference','delta'])$(k).onclick=()=>{mode=k;$('workspacePanel').hidden=true;render()};$('clear').onclick=()=>{chosen.clear();render()};$('preview').textContent=tr('ใช้ค่าร่าง %','Apply draft %');$('saveDraft').textContent=tr('บันทึกร่าง','Save draft');$('undoDraft').textContent=tr('ย้อนกลับ','Undo');$('saveDraft').onclick=()=>openSaveDialog('json');$('undoDraft').onclick=()=>{let batch=history.pop();if(batch){for(const [key,old] of batch){if(old)edits.set(key,old);else edits.delete(key)}render()}};$('preview').onclick=()=>changeDraft(Number($('pct').value));let gestureMode='select';function setGesture(v){gestureMode=v;pan=v!=='select';$('gesturePick').value=v;for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).classList.toggle('active',v===k);$('grid').classList.toggle('zooming',v==='zoom');$('grid').classList.toggle('selecting',v==='select')}
+function sizeGrid43(tab,z){const c=Number(tab.dataset.cellBase),a=Number(tab.dataset.axisBase),n=Number(tab.dataset.cols);tab.style.fontSize=Math.max(7,Math.min(26,12*z))+'px';tab.style.setProperty('--cellw',c*z+'px');tab.style.setProperty('--axisw',a*z+'px');tab.style.setProperty('--cellh',19*z+'px');tab.style.width=((n*c+a)*z+n+1)+'px'}
+function setZoom(v){if(graphViewMode!=='table'){graphZoom=clampZoom43(v,.55,3);scheduleGraphDraw();return}scale=clampZoom43(v,.30,3);$('zoomRange').value=Math.round(scale*100);$('zoomLabel').textContent=Math.round(scale*100)+'%';const tab=$('grid').querySelector('table');if(tab)sizeGrid43(tab,scale)}
 $('zoomMode').textContent=tr('ซูม','Zoom');$('fitGrid').textContent=tr('พอดีจอ','Fit');$('modelPick').textContent=tr('เลือกรถ','Vehicle');$('modelPick').onclick=()=>openCloud();for(const [id,k] of [['selectMode','select'],['panMode','pan'],['zoomMode','zoom']])$(id).onclick=()=>setGesture(k);$('zoomRange').oninput=()=>setZoom(Number($('zoomRange').value)/100);$('resetGrid').onclick=()=>setZoom(1);let focusGrid=false, touchState=null, mouseState=null, pendingZoom=0, zoomRAF=0;
 const g29=$('grid');
 function focusMode(on){focusGrid=on;document.body.classList.toggle('focusGrid',on);$('fitGrid').textContent=on?tr('ออกเต็มจอ','Exit full screen'):tr('พอดีจอ','Fit');try{if(window.webkit?.messageHandlers?.tuneFocus)window.webkit.messageHandlers.tuneFocus.postMessage(on?'1':'0');else window.TuneCloud?.focus(on)}catch(e){}}
-function fitWidth(){const t=tables[Number($('tables').value)];if(!t||!bin)return;if(graphViewMode!=='table'){drawMapGraph();return}requestAnimationFrame(()=>{let g=$('grid'),tab=g.querySelector('table');if(!tab||!g.clientWidth||!tab.offsetWidth)return;setZoom(Math.max(.42,Math.min(1.2,scale*(g.clientWidth-3)/tab.offsetWidth)));g.scrollLeft=g.scrollTop=0})}
+function fitWidth(){const t=tables[Number($('tables').value)];if(!t||!bin)return;if(graphViewMode!=='table'){graphZoom=1;graphYaw=-.85;graphPitch=.55;drawMapGraph();return}requestAnimationFrame(()=>{let g=$('grid'),tab=g.querySelector('table');if(!tab||!g.clientWidth||!tab.offsetWidth)return;setZoom(Math.max(.42,Math.min(1.2,scale*(g.clientWidth-3)/tab.offsetWidth)));g.scrollLeft=g.scrollTop=0})}
 function fit29(){fitWidth()}
 $('fitGrid').onclick=fitWidth;
 
@@ -3155,15 +3175,23 @@ function locate29(x,y){let t=document.elementFromPoint(x,y)?.closest('td[data-i]
 function select29(state,x,y){let t=tables[Number($('tables').value)],end=locate29(x,y);if(!t||state.start==null||end==null)return;let ar=Math.floor(state.start/t.c),ac=state.start%t.c,br=Math.floor(end/t.c),bc=end%t.c;chosen=new Set(state.before);for(let r=Math.min(ar,br);r<=Math.max(ar,br);r++)for(let c=Math.min(ac,bc);c<=Math.max(ac,bc);c++){let i=r*t.c+c;if(state.remove)chosen.delete(i);else chosen.add(i)}g29.querySelectorAll('td[data-i]').forEach(cell=>cell.classList.toggle('selected',chosen.has(Number(cell.dataset.i))));$('detail').textContent=tr('เลือก ','Selected ')+chosen.size;state.end=end}
 function start29(x,y){let i=locate29(x,y);return {x,y,sx:g29.scrollLeft,sy:g29.scrollTop,start:i,before:new Set(chosen),remove:chosen.has(i),end:i,moved:false,pinch:false}}
 function move29(s,x,y){if(Math.hypot(x-s.x,y-s.y)>4)s.moved=true;if(gestureMode==='select'){select29(s,x,y);if(s.moved){let b=g29.getBoundingClientRect();if(x>b.right-18)g29.scrollLeft+=12;if(x<b.left+18)g29.scrollLeft-=12;if(y>b.bottom-18)g29.scrollTop+=12;if(y<b.top+18)g29.scrollTop-=12}}else{g29.scrollLeft=s.sx+s.x-x;g29.scrollTop=s.sy+s.y-y}}
-function pinch29(e){let a=e.touches[0],b=e.touches[1];return {d:Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY),x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2}}
-function queueZoom29(z){pendingZoom=z;if(!zoomRAF)zoomRAF=requestAnimationFrame(()=>{zoomRAF=0;let s=touchState;if(!s?.pinch)return;let b=g29.getBoundingClientRect(),x=s.center.x-b.left,y=s.center.y-b.top,before=scale,ox=g29.scrollLeft,oy=g29.scrollTop;setZoom(pendingZoom);g29.scrollLeft=(ox+x)*scale/before-x;g29.scrollTop=(oy+y)*scale/before-y})}
-g29.addEventListener('touchstart',e=>{e.preventDefault();if(e.touches.length===1){let a=e.touches[0];touchState=start29(a.clientX,a.clientY)}else if(e.touches.length===2){if(touchState&&!touchState.pinch){chosen=touchState.before;render()}let p=pinch29(e);touchState={pinch:true,d:Math.max(1,p.d),base:scale,center:p}}},{passive:false});
-g29.addEventListener('touchmove',e=>{e.preventDefault();if(!touchState)return;if(e.touches.length===2&&touchState.pinch){let p=pinch29(e);touchState.center=p;queueZoom29(touchState.base*p.d/touchState.d)}else if(e.touches.length===1&&!touchState.pinch){let a=e.touches[0];move29(touchState,a.clientX,a.clientY)}},{passive:false});
-g29.addEventListener('touchend',e=>{e.preventDefault();if(!e.touches.length){if(touchState&&!touchState.pinch&&gestureMode==='select'&&!touchState.moved){let a=e.changedTouches[0];select29(touchState,a.clientX,a.clientY)}touchState=null}},{passive:false});
-g29.addEventListener('touchcancel',()=>{if(touchState&&!touchState.pinch){chosen=touchState.before;render()}touchState=null});
-g29.addEventListener('mousedown',e=>{if(e.button!==0)return;e.preventDefault();mouseState=start29(e.clientX,e.clientY)});
-window.addEventListener('mousemove',e=>{if(mouseState)move29(mouseState,e.clientX,e.clientY)});
-window.addEventListener('mouseup',e=>{if(mouseState&&gestureMode==='select'&&!mouseState.moved)select29(mouseState,e.clientX,e.clientY);mouseState=null});
+function clampZoom43(n,lo,hi){return Math.max(lo,Math.min(hi,Number.isFinite(n)?n:1))}
+function pinchMetric43(points){const [a,b]=[...points.values()];return {d:Math.max(1,Math.hypot(a.x-b.x,a.y-b.y)),x:(a.x+b.x)/2,y:(a.y+b.y)/2}}
+const gridPointers43=new Map();let gridPinch43=null,gridSingle43=null,gridMulti43=false;
+g29.addEventListener('pointerdown',e=>{if(e.button!==0&&e.pointerType==='mouse')return;e.preventDefault();g29.setPointerCapture(e.pointerId);gridPointers43.set(e.pointerId,{x:e.clientX,y:e.clientY});
+ if(gridPointers43.size===1){gridMulti43=false;gridSingle43=start29(e.clientX,e.clientY)}
+ else if(gridPointers43.size===2){if(gridSingle43){chosen=gridSingle43.before;g29.querySelectorAll('td[data-i]').forEach(cell=>cell.classList.toggle('selected',chosen.has(Number(cell.dataset.i))))}gridMulti43=true;gridSingle43=null;const p=pinchMetric43(gridPointers43),r=g29.getBoundingClientRect();gridPinch43={d:p.d,base:scale,anchorX:g29.scrollLeft+p.x-r.left,anchorY:g29.scrollTop+p.y-r.top}}
+});
+g29.addEventListener('pointermove',e=>{if(!gridPointers43.has(e.pointerId))return;e.preventDefault();gridPointers43.set(e.pointerId,{x:e.clientX,y:e.clientY});
+ if(gridPointers43.size===2&&gridPinch43){const p=pinchMetric43(gridPointers43),r=g29.getBoundingClientRect(),s=gridPinch43;setZoom(s.base*p.d/s.d);g29.scrollLeft=s.anchorX*scale/s.base-(p.x-r.left);g29.scrollTop=s.anchorY*scale/s.base-(p.y-r.top)}
+ else if(!gridMulti43&&gridSingle43){move29(gridSingle43,e.clientX,e.clientY)}
+});
+function endGrid43(e,cancel){if(!gridPointers43.has(e.pointerId))return;gridPointers43.delete(e.pointerId);
+ if(!gridMulti43&&gridSingle43){if(cancel){chosen=gridSingle43.before;render()}else if(gestureMode==='select'&&!gridSingle43.moved)select29(gridSingle43,e.clientX,e.clientY)}
+ if(gridPointers43.size<2)gridPinch43=null;if(!gridPointers43.size){gridMulti43=false;gridSingle43=null}
+}
+g29.addEventListener('pointerup',e=>endGrid43(e,false));g29.addEventListener('pointercancel',e=>endGrid43(e,true));g29.addEventListener('lostpointercapture',e=>endGrid43(e,true));
+g29.addEventListener('wheel',e=>{if(e.ctrlKey){e.preventDefault();setZoom(scale*Math.exp(-e.deltaY*.01))}},{passive:false});
 document.addEventListener('dblclick',e=>e.preventDefault(),{passive:false});document.addEventListener('gesturestart',e=>e.preventDefault(),{passive:false});
 $('gesturePick').onchange=()=>setGesture($('gesturePick').value);$('moreEdit').textContent=tr('เพิ่มเติม ▾','More ▾');$('moreEdit').onclick=()=>{const area=$('advancedEdit');area.hidden=!area.hidden;$('moreEdit').textContent=area.hidden?tr('เพิ่มเติม ▾','More ▾'):tr('ซ่อน ▴','Hide ▴')};for(const [id,tha,eng] of [['pan','เลื่อน','Pan'],['select','เลือกช่อง','Select'],['zoom','ซูม','Zoom']])$('gesturePick').querySelector('[value="'+id+'"]').textContent=tr(tha,eng);for(const [id,tha,eng] of [['table','ตาราง','Table'],['2d','กราฟ 2D','2D Graph'],['3d','กราฟ 3D','3D Graph']])$('viewMode').querySelector('[value="'+id+'"]').textContent=tr(tha,eng);setGesture('pan');for(const [id,step] of [['minusPct',-1],['plusPct',1]])$(id).onclick=()=>{$('pct').value=Math.max(-100,Math.min(100,Math.abs(Number($('pct').value)||0)*step));$('preview').click()};msg(tr('เลือก BIN และ XDF จากไฟล์ในเครื่อง','Select BIN and XDF from local files'));render();
 
@@ -3419,6 +3447,7 @@ function setTuneLanguage(next){
 }
 
 function compactLabels(){
+
  $('saveBin').textContent=tr('บันทึก BIN','Save BIN');$('writeECU').textContent=tr('เขียน ECU','Write ECU');
  $('writeECU').title=tr('ตรวจไฟล์เท่านั้น • ยังไม่เปิดการเขียนจริง','File preflight only • ECU writing disabled');
  $('workspaceMore').setAttribute('aria-label',tr('เพิ่มเติม','More'));
@@ -3427,23 +3456,31 @@ function compactLabels(){
  $('tables').setAttribute('aria-label',tr('ตารางย่อย','Map'));
  $('fitGrid').textContent=tr('พอดีจอ','Fit');
  updateCompactTitle(tables[Number($('tables').value)]);
+ if(!$('binConfirm').hidden)labelSaveDialog();
 }
 compactLabels();
 $('workspaceMore').onclick=()=>{$('workspacePanel').hidden=!$('workspacePanel').hidden};
 $('workspaceClose').onclick=()=>{$('workspacePanel').hidden=true};
 $('modelPick').onclick=()=>{$('workspacePanel').hidden=true;openCloud()};
 $('writeECU').onclick=()=>{$('workspacePanel').hidden=true;flashOpenPanel(false)};
-$('saveBin').onclick=()=>{if(!bin||!tables.length||(__AUTO_ADV__&&!__BROWSE__))return exportCandidateBIN();$('binConfirm').hidden=false};$('binCancel').onclick=()=>{$('binConfirm').hidden=true};$('binAccept').onclick=()=>{$('binConfirm').hidden=true;exportCandidateBIN()};
-async function exportCandidateBIN(){
+let exportKind='bin',exportBusy=false;
+function fileStem(model,date){const p=n=>String(n).padStart(2,'0');const label=String(model||'PhiLin').normalize('NFC').replace(/[^\p{L}\p{M}\p{N} _-]/gu,'_').trim().replace(/\s+/g,'_').slice(0,60)||'PhiLin';return label+'_'+date.getFullYear()+'-'+p(date.getMonth()+1)+'-'+p(date.getDate())+'_'+p(date.getHours())+'-'+p(date.getMinutes())+'-'+p(date.getSeconds())}
+function validExportName(stem,ext){const name=String(stem||'').trim().replace(new RegExp('\\.'+ext+'$','i'),'');return name.length>0&&name.length<=110&&/^[\p{L}\p{M}\p{N} _-]+$/u.test(name)?name+'.'+ext:null}
+function labelSaveDialog(){const isBin=exportKind==='bin';$('binDialogTitle').textContent=isBin?tr('บันทึก BIN','Save BIN'):tr('บันทึกร่าง','Save draft');$('binNameLabel').textContent=tr('ชื่อไฟล์','File name');$('binFileExt').textContent='.'+exportKind;$('binAccept').textContent=tr('บันทึก','Save');$('binConfirmText').textContent=isBin?tr('ไฟล์สำหรับตรวจสอบเท่านั้น • เช็กซัมยังไม่ยืนยัน ห้ามแฟลช ECU','Inspection only • Unverified checksum. Do not flash ECU.') : tr('ไฟล์ร่างการแก้ตาราง ไม่ใช่ BIN','Draft edits only, not a BIN')}
+function openSaveDialog(kind){if(exportBusy)return;if(!bin||!tables.length){$('draft').textContent=tr('ยังไม่มีคู่ BIN/XDF','No BIN/XDF pair loaded');return}if(kind==='json'&&(!edits.size||!pairIdentity)){$('draft').textContent=tr('ยังไม่มีค่าร่างที่บันทึกได้','No draft changes to save');return}if(kind==='bin'&&__AUTO_ADV__&&!__BROWSE__){$('draft').textContent=tr('ออก SIM ก่อนบันทึก BIN','Exit SIM before saving BIN');return}exportKind=kind;labelSaveDialog();$('binName').value=fileStem(activeModel?.name||activeModel?.id||pairIdentity?.ecu||'PhiLin',new Date());$('binNameError').textContent='';$('workspacePanel').hidden=true;$('binConfirm').hidden=false}
+$('saveBin').onclick=()=>openSaveDialog('bin');$('binCancel').onclick=()=>{$('binConfirm').hidden=true};
+$('binAccept').onclick=async()=>{if(exportBusy)return;const filename=validExportName($('binName').value,exportKind);if(!filename){$('binNameError').textContent=tr('ชื่อไฟล์ต้องมีตัวอักษร ตัวเลข เว้นวรรค ขีดกลาง หรือขีดล่าง','Use letters, digits, spaces, hyphens or underscores');return}exportBusy=true;$('binConfirm').hidden=true;try{if(exportKind==='bin')await exportCandidateBIN(filename);else await saveDraft(filename)}finally{exportBusy=false}};
+$('binName').addEventListener('keydown',e=>{if(e.key==='Enter'){$('binAccept').click();e.preventDefault()}});
+async function exportCandidateBIN(filename){
  if(!bin||!tables.length){$('draft').textContent=tr('ยังไม่มีคู่ BIN/XDF','No BIN/XDF pair loaded');return}
  if(__AUTO_ADV__&&!__BROWSE__){$('draft').textContent=tr('ออก SIM ก่อนบันทึก BIN','Exit SIM before saving BIN');return}
  try{
   const out=buildCandidateBIN(bin,tables,edits);
   let encoded='',bytes=new Uint8Array(out);for(let i=0;i<bytes.length;i+=16384)encoded+=String.fromCharCode(...bytes.subarray(i,i+16384));
   const payload=btoa(encoded);
-  let ok=window.webkit?.messageHandlers?.tuneBin?await window.webkit.messageHandlers.tuneBin.postMessage(payload):window.TuneCloud?.saveBin(payload);
+  let ok=window.webkit?.messageHandlers?.tuneBin?await window.webkit.messageHandlers.tuneBin.postMessage(JSON.stringify({name:filename,data:payload})):window.TuneCloud?.saveBin(JSON.stringify({name:filename,data:payload}));
   if(!ok)throw Error('native save failed');
-  $('draft').textContent=tr('บันทึก BIN สำหรับตรวจสอบแล้ว • ห้ามแฟลช','Inspection BIN saved • DO NOT FLASH');
+  $('draft').textContent=tr('เตรียมไฟล์ BIN สำหรับบันทึกแล้ว • ห้ามแฟลช','Inspection BIN ready to save • DO NOT FLASH');
  }catch(e){$('draft').textContent=tr('บันทึก BIN ไม่สำเร็จ: ','BIN export failed: ')+e.message}
 }
 function buildCandidateBIN(original,maps,changes){

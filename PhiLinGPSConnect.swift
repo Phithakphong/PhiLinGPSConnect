@@ -2446,7 +2446,7 @@ body{width:100%;max-width:none!important}
 .liveCheck span{color:#e0c88d;margin-top:3px}
 #liveTuneNote{font-size:10px;color:#bcd4c7;white-space:normal;line-height:1.4;margin-top:7px}
 @media(max-height:460px){#liveTuneGate{padding:3px 7px;max-height:44vh}#liveTuneChecks{gap:4px}.liveCheck{padding:4px}#liveTuneGate summary{min-height:19px}}
-</style></head><body><header><strong>PhiLinapp / TUNE STUDIO</strong><button id="flashOpen"></button><button id="lambdaOpen">AFR / λ</button><span id="offline"></span><button id="modelPick"></button></header><div id="vehicleIdentity" class="unselected" role="status"><strong id="vehicleTitle"></strong><span id="vehicleMeta"></span><span id="vehicleVerify"></span></div><details id="liveTuneGate" aria-label="Live Tune readiness"><summary><span id="liveTuneTitle">Live Tune</span><span id="liveTuneStatus"></span></summary><div id="liveTuneChecks" role="list"></div><p id="liveTuneNote"></p></details><div id="modelRow" class="row"><button id="activeModel"></button><button id="openCloud"></button></div>
+</style></head><body><header><strong id="realtimeTitle">PhiLinapp / REALTIME TUNE</strong><button id="flashOpen"></button><button id="lambdaOpen">AFR / λ</button><span id="offline"></span><button id="modelPick"></button></header><div id="vehicleIdentity" class="unselected" role="status"><strong id="vehicleTitle"></strong><span id="vehicleMeta"></span><span id="vehicleVerify"></span></div><details id="liveTuneGate" aria-label="Live Tune readiness"><summary><span id="liveTuneTitle">Live Tune</span><span id="liveTuneStatus"></span></summary><div id="liveTuneChecks" role="list"></div><p id="liveTuneNote"></p></details><div id="modelRow" class="row"><button id="activeModel"></button><button id="openCloud"></button></div>
 <details id="filePanel" open><summary id="files"></summary><div class="inputs"><label><span id="l1"></span><input id="bin" type="file"></label><label><span id="l2"></span><input id="stock" type="file"></label><label><span id="l3"></span><input id="xdf" type="file"></label></div><p id="notice"></p></details>
 <div class="row" id="mapHeader"><select id="tables"></select><select id="viewMode" aria-label="Map view"><option value="table">ตาราง</option><option value="2d">กราฟ 2D</option><option value="3d">กราฟ 3D</option></select><button id="current"></button><button id="reference"></button><button id="delta"></button></div>
 <div class="row" id="editorBar"><select id="gesturePick" aria-label="Gesture mode"><option value="pan">เลื่อน</option><option value="select">เลือกช่อง</option><option value="zoom">ซูม</option></select><button id="fitGrid"></button><button id="mapTools"></button><button id="saveDraft"></button><button id="undoDraft"></button><button id="moreEdit"></button></div>
@@ -3031,7 +3031,33 @@ function setTuneLanguage(next){
  $('lock').textContent=tr('แก้ร่างเท่านั้น • ไม่แก้ BIN ไม่เขียน ECU • ยังไม่ยืนยัน Checksum หรือความถูกต้องของ XDF','Draft only • No BIN changes or ECU writes • Checksum and XDF accuracy unverified');
 }
 
-if(__AUTO_ADV__&&!__BROWSE__){autoADV()}else{openCloud();let id=decode64('__PROFILE_B64__');if(!__BROWSE__&&id){let m=modelCatalog.find(m=>m.pairs?.some(p=>p.id===id));if(m)openOffline(m,m.pairs.find(p=>p.id===id))}}
+/* Initial real-time entry: open the last explicitly chosen map, or the
+   user's ADV160 catalog preview (Fuel 1); never assert ECU-ID validation.
+   The profile is a read-only analysis draft, not a live calibration write. */
+async function autoOpenRealTime(){
+  const last=decode64('__PROFILE_B64__'), remembered=modelCatalog.find(m=>goodPairs(m).some(p=>p.id===last));
+  if(remembered){
+    const p=goodPairs(remembered).find(p=>p.id===last);
+    await openOffline(remembered,p);
+    return;
+  }
+  const adv=modelCatalog.find(m=>m.id==='K0WM-TA1'&&m.ecuCode==='30400-K0WM-TA1');
+  if(adv){
+    const pairs=goodPairs(adv);
+    const fuel1=pairs.find(p=>/น้ำมัน-Fuel 1|Fuel 1|0x4437/i.test((p.mapName||'')+' '+p.id));
+    if(fuel1){
+      await openOffline(adv,fuel1);
+      $('offline').textContent=tr('ADV160 • โปรไฟล์คาดการณ์จากคลัง • รอ ECU ID จริง','ADV160 • assumed catalog profile • live ECU ID pending');
+      $('vehicleVerify').textContent=tr('เลือกโปรไฟล์ออฟไลน์อัตโนมัติ • ไม่ใช่การยืนยัน ECU','Auto-selected offline preview • ECU not verified');
+      return;
+    }
+  }
+  $('offline').textContent=tr('ยังจับคู่ไม่ได้ • เลือกรถเพื่อใช้ร่าง','No verified profile • choose vehicle for draft');
+  $('grid').textContent=tr('ไม่พบคู่ไฟล์อัตโนมัติ • กดเลือกรถ','No automatic catalog pair • select a vehicle');
+}
+if(__AUTO_ADV__&&!__BROWSE__){autoADV()}
+else if(!__BROWSE__){autoOpenRealTime()}
+else{openCloud()}
 
 </script></body></html>
 """#

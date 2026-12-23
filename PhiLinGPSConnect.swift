@@ -806,6 +806,7 @@ ScrollView {
                         Text(tr("GPS ส่งไป PhiLin • ระบบแผนที่ใช้บริการออนไลน์", "GPS to PhiLin • Navigation uses online services")).font(.caption).foregroundColor(.secondary)
                     }.padding().padding(.bottom,20)
     }
+    }
     var body: some Scene {
         WindowGroup {
             TimelineView(.periodic(from: .now, by: 1)) { context in

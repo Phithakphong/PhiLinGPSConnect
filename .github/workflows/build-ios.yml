@@ -3,7 +3,7 @@ name: PhiLin iOS Cloud Build
 on:
   workflow_dispatch:
   push:
-    branches: [main, test-hybrid-seat-2.2, tune-studio-v1, live-tune-step1]
+    branches: [main, test-hybrid-seat-2.2, tune-studio-v1, live-tune-step1, ui-parity-home-v1]
 
 permissions:
   contents: read
